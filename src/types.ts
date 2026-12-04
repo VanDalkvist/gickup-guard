@@ -38,7 +38,10 @@ export interface PlannedItem {
   carriedFromPrevious: boolean;
 }
 
-export interface PlanError { name: string; reason: string }
+export interface PlanError { name: string; reason: string; kind?: 'destination_missing' | 'refs_mismatch' }
+export interface TransferOutcome { failed: boolean; rateLimited: string[] }
+export type TransferPort = (owner: string, namespace: string, names: string[], excludes: string[],
+  workspace: string, ghToken: string, glToken: string, timeoutMs: number) => TransferOutcome;
 export interface Plan {
   version: 1;
   startedAt: string;

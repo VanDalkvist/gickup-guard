@@ -1,4 +1,4 @@
-import type { GithubRepo, RefMap } from './types';
+import type { RefMap, TransferOutcome } from './types';
 const child = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -52,7 +52,32 @@ export function gickupConfig(owner: string, namespace: string, names: string[], 
   return `source:\n  github:\n    - token: GH_SOURCE_TOKEN\n      include: ${include}\n      includeorgs:\n        - ${quoteYaml(owner)}\n      exclude: ${ignored}\n      filter:\n        excludeforks: true\ndestination:\n  gitlab:\n    - token: GITLAB_TOKEN\n      user: ${quoteYaml(namespace)}\n      visibility:\n        repositories: private\n      force: false\n      mirror:\n        enabled: true\n`;
 }
 
-export function runGickup(owner: string, namespace: string, names: string[], excludes: string[], workspace: string, ghToken: string, glToken: string): void {
+// Only a provider-specific push error tied to an exact included source is evidence.
+export function rateLimitedRepos(output: string, owner: string, names: string[]): string[] {
+  const allowed = new Map(names.map(name => [(owner + '/' + name).toLowerCase(), owner + '/' + name]));
+  const limited = new Set<string>(), conflicting = new Set<string>();
+  for (const line of output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/)) {
+    if (!/(?:^|\s)ERR(?:\s|$)/.test(line)) continue;
+    const match = /(?:^|\s)url="?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\.git"?(?:\s|$)/.exec(line);
+    const name = match && allowed.get(match[1].toLowerCase());
+    if (!name) continue;
+    if (/\bstatus code: 429\b/.test(line) && /\bhttps:\/\/gitlab\.com\//.test(line) && /\bgit=push\b/.test(line) && /\bstage=gitlab\b/.test(line)) limited.add(name);
+    else conflicting.add(name);
+  }
+  return [...limited].filter(name => !conflicting.has(name));
+}
+
+function printTransferOutput(output: string, tokens: string[]): void {
+  let safe = output.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\/\/[^\s@]+@/g, '//[redacted]@');
+  for (const token of tokens.filter(Boolean)) {
+    safe = safe.replaceAll(token, '[redacted]').replaceAll(encodeURIComponent(token), '[redacted]');
+  }
+  // Bound diagnostics and prefix external lines so they cannot become runner commands.
+  const lines = safe.split(/\r?\n/).slice(-300);
+  for (const line of lines) if (line) process.stdout.write('gickup: ' + line.replace(/[\x00-\x1f\x7f]/g, ' ') + '\n');
+}
+
+export function runGickup(owner: string, namespace: string, names: string[], excludes: string[], workspace: string, ghToken: string, glToken: string, timeoutMs: number): TransferOutcome {
   const directory = path.join(workspace, '.gickup-guard');
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const configPath = path.join(directory, 'gickup-' + owner.toLowerCase() + '.yml');
@@ -62,10 +87,13 @@ export function runGickup(owner: string, namespace: string, names: string[], exc
       '-e', 'GH_SOURCE_TOKEN', '-e', 'GITLAB_TOKEN',
       '--mount', 'type=bind,source=' + configPath + ',target=/gickup/conf.yml,readonly',
       GICKUP_IMAGE, '/gickup/conf.yml'], {
-        stdio: 'inherit', timeout: 30 * 60 * 1000,
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs,
         env: { ...process.env, GH_SOURCE_TOKEN: ghToken, GITLAB_TOKEN: glToken },
       });
-    if (result.error || result.status !== 0) throw new Error('Gickup failed for ' + owner + ' (exit ' + String(result.status) + ')');
+    const output = String(result.stdout || '') + '\n' + String(result.stderr || '');
+    printTransferOutput(output, [ghToken, glToken, Buffer.from('x-access-token:' + ghToken).toString('base64'), Buffer.from('oauth2:' + glToken).toString('base64')]);
+    if (result.error || result.signal || typeof result.status !== 'number') return { failed: true, rateLimited: [] };
+    return { failed: result.status !== 0, rateLimited: result.status === 0 ? [] : rateLimitedRepos(output, owner, names) };
   } finally {
     fs.rmSync(configPath, { force: true });
   }

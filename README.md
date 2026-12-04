@@ -21,6 +21,8 @@ Gickup Guard gives each run a clear result: **which repositories were already cu
 | **Verify** | Recheck the GitLab refs against the snapshot captured before the transfer. A newer ref is accepted only when it also matches the current GitHub source. |
 | **Retry** | Keep unfinished repositories in the private caller repository's Actions artifacts for the next run, even if they are now older than the activity window. |
 
+For confirmed GitLab push HTTP 429, the guard verifies destination SHAs first and then performs one targeted retry of the still-unverified repositories after a 60-second cooldown. Extra transfer budget is capped at five minutes from the start of cooldown. Unknown, conflicting and non-rate-limit failures remain in the retry artifact; a failed verification read cannot authorize another push. See [GitLab rate limits](https://docs.gitlab.com/user/gitlab_com/rate_limits/).
+
 A passing run means **all selected Git refs were confirmed** at the destination. A failed run identifies the unresolved repositories and retains them for the next attempt.
 
 ### The limit of that guarantee

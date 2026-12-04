@@ -4,6 +4,7 @@ const config_1 = require("./config");
 const api_1 = require("./api");
 const state_1 = require("./state");
 const pipeline_1 = require("./pipeline");
+const transport_1 = require("./transport");
 const policy_1 = require("./policy");
 const fs = require('node:fs');
 const path = require('node:path');
@@ -73,7 +74,8 @@ async function run() {
     const config = (0, config_1.readConfig)(requiredEnv('GG_CONFIG'), workspace);
     const state = new state_1.FileState(workspace);
     await (0, pipeline_1.runPipeline)({ provider: new api_1.Providers(githubToken, gitlabToken, group), config, state,
-        workspace, githubToken, gitlabToken });
+        workspace, githubToken, gitlabToken }, { transfer: transport_1.runGickup, clock: Date.now,
+        sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
 }
 async function main() {
     const mode = process.argv[2];

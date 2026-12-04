@@ -5,7 +5,9 @@ exports.postflight = postflight;
 exports.runPipeline = runPipeline;
 const state_1 = require("./state");
 const policy_1 = require("./policy");
-const transport_1 = require("./transport");
+const TRANSFER_TIMEOUT_MS = 30 * 60 * 1000;
+const RETRY_COOLDOWN_MS = 60 * 1000;
+const RETRY_BUDGET_MS = 5 * 60 * 1000;
 function ownedRepos(all, config) {
     const names = new Set(config.source.github.owners.map(o => o.name.toLowerCase()));
     return all.filter(x => names.has(x.owner.login.toLowerCase()));
@@ -16,7 +18,7 @@ function destinationFor(repo, config, gitlabUser, group) {
         throw new Error('Unconfigured owner');
     return (owner.kind === 'user' ? gitlabUser : group + '/' + owner.name.toLowerCase()) + '/' + repo.name;
 }
-async function preflight(services) {
+async function preflight(services, now = new Date()) {
     const { provider, state, config } = services;
     const prior = state.getPending();
     const [all, githubUser, gitlabUser] = await Promise.all([
@@ -39,8 +41,8 @@ async function preflight(services) {
     const unreachable = [...prior].filter(x => !visible.has(x));
     if (unreachable.length)
         throw new Error('Previously pending repositories are no longer visible; refusing to drop retry state');
-    const selected = (0, policy_1.selectCandidates)(included, config, prior, new Date());
-    const plan = { version: 1, startedAt: new Date().toISOString(), examined: selected.length,
+    const selected = (0, policy_1.selectCandidates)(included, config, prior, now);
+    const plan = { version: 1, startedAt: now.toISOString(), examined: selected.length,
         matched: 0, empty: 0, queued: [], errors: [] };
     for (const repo of selected) {
         try {
@@ -78,8 +80,8 @@ async function preflight(services) {
         `| ${plan.examined} | ${plan.matched} | ${plan.queued.length} | ${plan.errors.length} | ${plan.empty} |\n`);
     return plan;
 }
-async function transfer(services, plan) {
-    const errors = [];
+async function transfer(services, plan, ports, deadline) {
+    const rateLimited = new Set(), attempted = new Set();
     const { provider, config, workspace, githubToken, gitlabToken } = services;
     const byOwner = new Map();
     for (const item of plan.queued) {
@@ -88,30 +90,43 @@ async function transfer(services, plan) {
         byOwner.set(item.owner, items);
     }
     for (const [ownerName, items] of byOwner) {
+        if (deadline !== undefined && ports.clock() >= deadline)
+            break;
         const cfg = config.source.github.owners.find(o => o.name.toLowerCase() === ownerName.toLowerCase());
         const namespace = cfg.kind === 'user' ? items[0].target.split('/')[0]
             : provider.rootGroup + '/' + ownerName.toLowerCase();
         try {
             if (cfg.kind === 'org')
                 await provider.ensurePrivateSubgroup(ownerName, await provider.verifyRootGroup());
-            (0, transport_1.runGickup)(ownerName, namespace, items.map(x => x.repo), config.source.github.exclude, workspace, githubToken, gitlabToken);
+            const timeout = deadline === undefined ? TRANSFER_TIMEOUT_MS : Math.min(TRANSFER_TIMEOUT_MS, deadline - ports.clock());
+            if (timeout <= 0)
+                break;
+            for (const item of items)
+                attempted.add(item.name);
+            const outcome = ports.transfer(ownerName, namespace, items.map(x => x.repo), config.source.github.exclude, workspace, githubToken, gitlabToken, timeout);
+            if (outcome.failed) {
+                for (const item of items)
+                    if (outcome.rateLimited.includes(item.name))
+                        rateLimited.add(item.name);
+                process.stdout.write('::warning::Transfer reported an error for a configured owner; verifying refs\n');
+            }
         }
-        catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            errors.push({ name: ownerName, reason: message });
-            process.stdout.write('::warning::Transfer reported an error for a configured owner\n');
+        catch {
+            process.stdout.write('::warning::Transfer unavailable for a configured owner; verifying refs\n');
         }
     }
-    return errors;
+    return { rateLimited, attempted };
 }
-async function postflight(services, plan) {
+async function postflight(services, plan, verified = []) {
     const { provider, state } = services;
-    const result = { version: 1, verified: [], pending: [...plan.errors] };
+    const result = { version: 1, verified: [...verified], pending: [...plan.errors] };
     for (const item of plan.queued) {
         try {
             const actual = await provider.gitlabRefs(item.target);
-            if (actual === null)
-                throw new Error('Missing GitLab project');
+            if (actual === null) {
+                result.pending.push({ name: item.name, reason: 'Missing GitLab project', kind: 'destination_missing' });
+                continue;
+            }
             let differences = (0, policy_1.refDifferences)(item.refs, actual);
             if (Object.keys(differences).length) {
                 // A concurrent source push is not part of this run's snapshot. A new
@@ -119,8 +134,10 @@ async function postflight(services, plan) {
                 const fresh = await provider.githubRefs('https://github.com/' + item.name + '.git');
                 differences = Object.fromEntries(Object.entries(differences).filter(([key]) => actual[key] !== fresh[key] || fresh[key] === undefined));
             }
-            if (Object.keys(differences).length)
-                throw new Error('Unverified captured refs: ' + Object.keys(differences).length);
+            if (Object.keys(differences).length) {
+                result.pending.push({ name: item.name, reason: 'Unverified captured refs: ' + Object.keys(differences).length, kind: 'refs_mismatch' });
+                continue;
+            }
             result.verified.push(item.name);
         }
         catch (error) {
@@ -135,13 +152,24 @@ async function postflight(services, plan) {
         (result.pending.length ? '\nUnresolved entries were saved for retry.\n' : '\nAll required Git refs verified.\n'));
     return result;
 }
-async function runPipeline(services) {
-    const plan = await preflight(services);
+async function runPipeline(services, ports) {
+    const plan = await preflight(services, new Date(ports.clock()));
     // Snapshot and conservative retry backlog are persisted before any transfer.
-    const transferErrors = await transfer(services, plan);
-    if (transferErrors.length)
-        process.stdout.write('::warning::Gickup reported transfer errors; postflight will determine actual delivery\n');
-    const result = await postflight(services, plan);
+    const first = await transfer(services, plan, ports);
+    let result = await postflight(services, plan);
+    const eligible = new Set(result.pending.filter(x => x.kind && first.rateLimited.has(x.name)).map(x => x.name));
+    const retry = plan.queued.filter(item => eligible.has(item.name));
+    if (retry.length) {
+        const deadline = ports.clock() + RETRY_BUDGET_MS;
+        (0, state_1.appendSummary)('GitLab rate limited ' + retry.length + ' unverified transfers; one bounded retry after cooldown.');
+        await ports.sleep(RETRY_COOLDOWN_MS);
+        const attempt = await transfer(services, { ...plan, queued: retry }, ports, deadline);
+        if (attempt.attempted.size) {
+            // Retain every unresolved item outside the actual retry and accumulate verified names.
+            result = await postflight(services, { ...plan, queued: retry.filter(x => attempt.attempted.has(x.name)),
+                errors: result.pending.filter(x => !attempt.attempted.has(x.name)) }, result.verified);
+        }
+    }
     if (result.pending.length)
         throw new Error(result.pending.length + ' repositories still require a verified backup');
 }

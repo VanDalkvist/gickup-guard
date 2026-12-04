@@ -111,7 +111,7 @@ test('preflight only checks active synthetic sources and records missing target'
       githubRefs:async url=>{checked.push(url);return {'refs/heads/main':'a'.repeat(40)};},
       gitlabRefs:async()=>null,
     };
-    const plan = await preflight({provider, state, config:configuration(), workspace:dir, githubToken:'dummy', gitlabToken:'dummy'});
+    const plan = await preflight({provider, state, config:configuration(), workspace:dir, githubToken:'dummy', gitlabToken:'dummy'}, now);
     assert.equal(plan.examined,1);
     assert.equal(plan.queued.length,1);
     assert.equal(plan.queued[0].target,'mirror-user/fresh');
@@ -131,7 +131,7 @@ test('preflight inspection error is persisted as a retry without transfer', asyn
       githubRefs:async()=>({'refs/heads/main':'a'.repeat(40)}),
       gitlabRefs:async()=>{throw new Error('HTTP 429 from synthetic mock');},
     };
-    const plan = await preflight({provider, state, config:configuration(), workspace:dir, githubToken:'dummy', gitlabToken:'dummy'});
+    const plan = await preflight({provider, state, config:configuration(), workspace:dir, githubToken:'dummy', gitlabToken:'dummy'}, now);
     assert.equal(plan.errors.length,1);
     assert.equal(plan.queued.length,0);
     assert.deepEqual([...state.getPending()],['example-user/fresh']);

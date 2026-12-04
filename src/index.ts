@@ -2,6 +2,7 @@ import { readConfig } from './config';
 import { Providers } from './api';
 import { FileState, hideToken } from './state';
 import { runPipeline } from './pipeline';
+import { runGickup } from './transport';
 import { validatePending } from './policy';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -66,7 +67,8 @@ async function run(): Promise<void> {
   const config = readConfig(requiredEnv('GG_CONFIG'), workspace);
   const state = new FileState(workspace);
   await runPipeline({ provider: new Providers(githubToken, gitlabToken, group), config, state,
-    workspace, githubToken, gitlabToken });
+    workspace, githubToken, gitlabToken }, { transfer: runGickup, clock: Date.now,
+      sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
 }
 
 async function main(): Promise<void> {
