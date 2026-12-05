@@ -12,9 +12,10 @@ test('seed, exclusive lock, gap, explicit reconciliation and private counts',asy
  const config={sync:{activityHours:48},source:{github:{owners:[{name:'fixture'}],exclude:[]}}};
  const provider={githubRepositories:async()=>[{owner:{login:'fixture'},full_name:'fixture/two',fork:false}]};
  const pipeline=async({state})=>{calls++;prior=state.getPending();state.writePlan({...plan,startedAt:new Date(ports.clock()).toISOString()});state.setPending(['fixture/one']);state.setPending([]);state.writeResult({verified:['fixture/one'],pending:[]});};
- const input={store,provider,config,pipeline,ports};
+ const runId='00000000-0000-4000-8000-000000000000';
+ const input={store,provider,config,pipeline,ports,runId};
  assert.equal((await runLocal(input)).reason,'discovery_gap');assert.equal(calls,0);
  assert.equal((await runLocal({...input,full:true})).status,'complete');assert.deepEqual([...prior].sort(),['fixture/one','fixture/two']);
- const s=inspect(store);assert.equal(s.status,'complete');assert.equal(s.counts.verified,1);assert.equal(s.pending,0);assert.ok(!JSON.stringify(s).includes('fixture/one'));
+ const s=inspect(store);assert.equal(s.status,'complete');assert.equal(s.runId,runId);assert.equal(s.counts.verified,1);assert.equal(s.pending,0);assert.ok(!JSON.stringify(s).includes('fixture/one'));
  assert.equal(fs.statSync(path.join(directory,'pending.json')).mode&0o777,0o600);
 });

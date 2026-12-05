@@ -1,17 +1,17 @@
 'use strict';
 const {validatePending}=require('../dist/policy.js');
-async function runLocal({store,provider,config,pipeline,ports,workspace,githubToken,gitlabToken,full=false}){
+async function runLocal({store,provider,config,pipeline,ports,workspace,githubToken,gitlabToken,full=false,runId=null}){
  const release=store.acquire();if(!release)return {status:'busy',reason:'lock_present'};
  let receipt=null;
  const save=()=>store.write('receipt.json',receipt);
- const block=reason=>{receipt={status:'blocked',phase:'finished',reason,startedAt:new Date(ports.clock()).toISOString(),finishedAt:new Date(ports.clock()).toISOString(),counts:{}};save();return {status:'blocked',reason};};
+ const block=reason=>{receipt={runId,status:'blocked',phase:'finished',reason,startedAt:new Date(ports.clock()).toISOString(),finishedAt:new Date(ports.clock()).toISOString(),counts:{}};save();return {status:'blocked',reason};};
  try{
   const raw=store.read('pending.json'),baseline=store.read('baseline.json');
   if(!raw||baseline?.version!==1||!Number.isFinite(Date.parse(baseline.startedAt)))return block('seed_required');
   const prior=validatePending(raw);
   const age=ports.clock()-Date.parse(baseline.startedAt);
   if(age<0||(!full&&age>config.sync.activityHours*3600000))return block('discovery_gap');
-  receipt={status:'running',phase:'preflight',startedAt:new Date(ports.clock()).toISOString(),counts:{pending:prior.size}};save();
+  receipt={runId,status:'running',phase:'preflight',startedAt:new Date(ports.clock()).toISOString(),counts:{pending:prior.size}};save();
   let plan,result,baselinePending=false;
   const state={
    getPending:()=>new Set(prior),
