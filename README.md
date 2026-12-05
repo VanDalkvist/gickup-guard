@@ -99,3 +99,7 @@ See [product positioning and unvalidated assumptions](docs/positioning.md) for t
 ## License
 
 MIT. Gickup is independently maintained and runs as an external Docker image.
+
+## Local backup API (0.2.0, WIP)
+
+`require('gickup-guard/local').createLocalBackup()` exposes run/status/seed/reconcile. Reuses the existing compiled pipeline and pinned Gickup Docker transport. Node >=24, git and running Docker required. Local state is owner-only at ~/.local/state/gickup-guard/.gickup-guard. The caller supplies existing scoped GH_SOURCE_TOKEN, GITLAB_TOKEN, GITLAB_BACKUP_GROUP; optional BACKUP_CONFIG defaults to the private space_backup checkout. No provider calls during import. The worker discards raw logs; only counts/status returned. Stop the Actions writer before migration; download pending.json and plan.json from the same latest completed run into ~/.local/state/gickup-guard/import, then explicitly seed. A gap beyond the activity window blocks incremental runs; explicit reconcile expands the source scan, retaining prior names. Lock is exclusive, never auto-stolen; stop all writers and inspect native worker and Docker container before manual stale lock recovery. Never delete pending state. Manual Actions remains a separate writer and must not run concurrently. Local execution and migration on Mac NOT_RUN.

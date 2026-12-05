@@ -1,0 +1,50 @@
+'use strict';
+const {validatePending}=require('../dist/policy.js');
+async function runLocal({store,provider,config,pipeline,ports,workspace,githubToken,gitlabToken,full=false}){
+ const release=store.acquire();if(!release)return {status:'busy',reason:'lock_present'};
+ let receipt=null;
+ const save=()=>store.write('receipt.json',receipt);
+ const block=reason=>{receipt={status:'blocked',phase:'finished',reason,startedAt:new Date(ports.clock()).toISOString(),finishedAt:new Date(ports.clock()).toISOString(),counts:{}};save();return {status:'blocked',reason};};
+ try{
+  const raw=store.read('pending.json'),baseline=store.read('baseline.json');
+  if(!raw||baseline?.version!==1||!Number.isFinite(Date.parse(baseline.startedAt)))return block('seed_required');
+  const prior=validatePending(raw);
+  const age=ports.clock()-Date.parse(baseline.startedAt);
+  if(age<0||(!full&&age>config.sync.activityHours*3600000))return block('discovery_gap');
+  receipt={status:'running',phase:'preflight',startedAt:new Date(ports.clock()).toISOString(),counts:{pending:prior.size}};save();
+  let plan,result,baselinePending=false;
+  const state={
+   getPending:()=>new Set(prior),
+   writePlan(value){plan=value;store.write('plan.json',value);baselinePending=true;},
+   setPending(names){
+    const values=[...validatePending({version:1,names:[...names]})].sort();
+    store.write('pending.json',{version:1,names:values});
+    if(baselinePending){
+     store.write('baseline.json',{version:1,startedAt:plan.startedAt});baselinePending=false;
+     receipt.phase='transfer_verify';Object.assign(receipt.counts,{examined:plan.examined,matched:plan.matched,empty:plan.empty,queued:plan.queued.length,pending:values.length});save();
+    }else{receipt.counts.pending=values.length;save();}
+   },
+   writeResult(value){result=value;store.write('result.json',value);receipt.counts.verified=value.verified.length;receipt.counts.pending=value.pending.length;save();}
+  };
+  // Explicit reconciliation expands the existing prior queue to all visible eligible
+  // sources; the original preflight still verifies owner, visibility and prior coverage.
+  if(full){
+   const all=await provider.githubRepositories();
+   const owners=new Set(config.source.github.owners.map(x=>x.name.toLowerCase()));
+   const exclusions=new Set(config.source.github.exclude.map(x=>x.toLowerCase()));
+   for(const repo of all)if(owners.has(repo.owner.login.toLowerCase())&&!repo.fork&&!exclusions.has(repo.full_name.toLowerCase()))prior.add(repo.full_name.toLowerCase());
+  }
+  let completed=false;
+  try{await pipeline({provider,state,config,workspace,githubToken,gitlabToken},ports);completed=true;}catch{}
+  const pending=validatePending(store.read('pending.json')).size;
+  const proved=result&&result.pending.length===pending;
+  receipt.status=completed&&proved&&pending===0?'complete':proved&&pending>0?'review':'failed';
+  receipt.reason=receipt.status==='complete'?'verified':receipt.status==='review'?'pending_repositories':'provider_or_state_failure';
+  receipt.phase='finished';receipt.finishedAt=new Date(ports.clock()).toISOString();receipt.counts.pending=pending;save();
+  return {status:receipt.status,reason:receipt.reason,counts:receipt.counts};
+ }catch{
+  if(receipt){receipt.status='failed';receipt.phase='finished';receipt.reason='provider_or_state_failure';receipt.finishedAt=new Date(ports.clock()).toISOString();save();}
+  return {status:'failed',reason:'provider_or_state_failure'};
+ }finally{release();}
+}
+module.exports={runLocal};

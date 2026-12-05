@@ -1,0 +1,20 @@
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {createStore,seed,inspect}=require('../local/state.cjs'),{runLocal}=require('../local/run.cjs');
+test('seed, exclusive lock, gap, explicit reconciliation and private counts',async t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'backup-fixture-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const store=createStore(directory),at=Date.parse('2026-12-01T00:00:00Z'),plan={version:1,startedAt:new Date(at).toISOString(),examined:2,matched:1,empty:0,queued:[{name:'fixture/one'}],errors:[]};
+ assert.equal(inspect(store).status,'uninitialized');assert.equal(seed(store,{version:1,names:['fixture/one']},plan,at).status,'seeded');
+ assert.equal(seed(store,{version:1,names:[]},plan,at).reason,'already_initialized');
+ const release=store.acquire();assert.equal(store.acquire(),null);assert.equal(inspect(store).status,'locked');release();
+ let calls=0,prior;
+ const ports={clock:()=>at+49*3600000};
+ const config={sync:{activityHours:48},source:{github:{owners:[{name:'fixture'}],exclude:[]}}};
+ const provider={githubRepositories:async()=>[{owner:{login:'fixture'},full_name:'fixture/two',fork:false}]};
+ const pipeline=async({state})=>{calls++;prior=state.getPending();state.writePlan({...plan,startedAt:new Date(ports.clock()).toISOString()});state.setPending(['fixture/one']);state.setPending([]);state.writeResult({verified:['fixture/one'],pending:[]});};
+ const input={store,provider,config,pipeline,ports};
+ assert.equal((await runLocal(input)).reason,'discovery_gap');assert.equal(calls,0);
+ assert.equal((await runLocal({...input,full:true})).status,'complete');assert.deepEqual([...prior].sort(),['fixture/one','fixture/two']);
+ const s=inspect(store);assert.equal(s.status,'complete');assert.equal(s.counts.verified,1);assert.equal(s.pending,0);assert.ok(!JSON.stringify(s).includes('fixture/one'));
+ assert.equal(fs.statSync(path.join(directory,'pending.json')).mode&0o777,0o600);
+});
