@@ -16,6 +16,8 @@ function destinationFor(repo, config, gitlabUser, group) {
     const owner = config.source.github.owners.find(o => o.name.toLowerCase() === repo.owner.login.toLowerCase());
     if (!owner)
         throw new Error('Unconfigured owner');
+    if (repo.id !== undefined && config.destination.gitlab.isolatedRepositoryIds?.includes(repo.id))
+        return group + '/github-' + repo.id + '/' + repo.name;
     return (owner.kind === 'user' ? gitlabUser : group + '/' + owner.name.toLowerCase()) + '/' + repo.name;
 }
 async function preflight(services, now = new Date()) {
@@ -41,6 +43,14 @@ async function preflight(services, now = new Date()) {
     const unreachable = [...prior].filter(x => !visible.has(x));
     if (unreachable.length)
         throw new Error('Previously pending repositories are no longer visible; refusing to drop retry state');
+    const isolatedIds = config.destination.gitlab.isolatedRepositoryIds ?? [];
+    for (const id of isolatedIds) {
+        const matches = included.filter(repo => repo.id === id);
+        if (matches.length !== 1 || matches[0].fork || config.source.github.exclude.some(name => name.toLowerCase() === matches[0].full_name.toLowerCase())) {
+            throw new Error('Configured isolated source ID missing, ambiguous or excluded: ' + id);
+        }
+        prior.add(matches[0].full_name.toLowerCase());
+    }
     const selected = (0, policy_1.selectCandidates)(included, config, prior, now);
     const plan = { version: 1, startedAt: now.toISOString(), examined: selected.length,
         matched: 0, empty: 0, queued: [], errors: [] };
@@ -83,21 +93,28 @@ async function preflight(services, now = new Date()) {
 async function transfer(services, plan, ports, deadline) {
     const rateLimited = new Set(), attempted = new Set();
     const { provider, config, workspace, githubToken, gitlabToken } = services;
-    const byOwner = new Map();
+    const groups = new Map();
     for (const item of plan.queued) {
-        const items = byOwner.get(item.owner) ?? [];
+        const namespace = item.target.slice(0, item.target.lastIndexOf('/'));
+        const key = item.owner + '\0' + namespace;
+        const items = groups.get(key) ?? [];
         items.push(item);
-        byOwner.set(item.owner, items);
+        groups.set(key, items);
     }
-    for (const [ownerName, items] of byOwner) {
+    for (const items of groups.values()) {
         if (deadline !== undefined && ports.clock() >= deadline)
             break;
-        const cfg = config.source.github.owners.find(o => o.name.toLowerCase() === ownerName.toLowerCase());
-        const namespace = cfg.kind === 'user' ? items[0].target.split('/')[0]
-            : provider.rootGroup + '/' + ownerName.toLowerCase();
+        const ownerName = items[0].owner;
+        const namespace = items[0].target.slice(0, items[0].target.lastIndexOf('/'));
         try {
-            if (cfg.kind === 'org')
-                await provider.ensurePrivateSubgroup(ownerName, await provider.verifyRootGroup());
+            if (namespace.startsWith(provider.rootGroup + '/')) {
+                const slug = namespace.slice(provider.rootGroup.length + 1);
+                if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(slug))
+                    throw new Error('Invalid target subgroup');
+                const verifiedNamespace = await provider.ensurePrivateSubgroup(slug, await provider.verifyRootGroup());
+                if (verifiedNamespace !== namespace)
+                    throw new Error('Target subgroup mismatch');
+            }
             const timeout = deadline === undefined ? TRANSFER_TIMEOUT_MS : Math.min(TRANSFER_TIMEOUT_MS, deadline - ports.clock());
             if (timeout <= 0)
                 break;

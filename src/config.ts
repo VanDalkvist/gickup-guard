@@ -29,12 +29,16 @@ export function validateConfig(raw: unknown): GuardConfig {
   }
   if (users !== 1) throw new Error('Exactly one GitHub personal user is required in v0.1');
   if (x.destination?.gitlab?.visibility !== 'private') throw new Error('Only private GitLab destinations are supported');
+  const isolated = x.destination.gitlab.isolatedRepositoryIds ?? [];
+  if (!Array.isArray(isolated) || !isolated.every((id: unknown) => typeof id === 'number' && Number.isSafeInteger(id) && id > 0) || new Set(isolated).size !== isolated.length) {
+    throw new Error('Invalid isolated GitHub repository IDs');
+  }
   const hours = x.sync?.activityHours;
   if (!Number.isSafeInteger(hours) || hours < 1 || hours > 720) throw new Error('sync.activityHours must be between 1 and 720');
   return {
     version: 1,
     source: { github: { owners: source.owners, excludeForks: true, exclude: source.exclude ?? [] } },
-    destination: { gitlab: { visibility: 'private' } },
+    destination: { gitlab: { visibility: 'private', isolatedRepositoryIds: isolated } },
     sync: { activityHours: hours },
   };
 }

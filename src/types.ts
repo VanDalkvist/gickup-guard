@@ -15,11 +15,12 @@ export interface GuardConfig {
       exclude: string[];
     };
   };
-  destination: { gitlab: { visibility: 'private' } };
+  destination: { gitlab: { visibility: 'private'; isolatedRepositoryIds?: number[] } };
   sync: { activityHours: number };
 }
 
 export interface GithubRepo {
+  id?: number;
   full_name: string;
   name: string;
   clone_url: string;
