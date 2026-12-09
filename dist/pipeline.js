@@ -5,6 +5,7 @@ exports.postflight = postflight;
 exports.runPipeline = runPipeline;
 const state_1 = require("./state");
 const policy_1 = require("./policy");
+const checkpoint_1 = require("./checkpoint");
 const TRANSFER_TIMEOUT_MS = 30 * 60 * 1000;
 const RETRY_COOLDOWN_MS = 60 * 1000;
 const RETRY_BUDGET_MS = 5 * 60 * 1000;
@@ -23,6 +24,8 @@ function destinationFor(repo, config, gitlabUser, group) {
 async function preflight(services, now = new Date()) {
     const { provider, state, config } = services;
     const prior = state.getPending();
+    const verified = state.getVerified();
+    const discovery = new Set(prior);
     const [all, githubUser, gitlabUser] = await Promise.all([
         provider.githubRepositories(), provider.githubUser(), provider.gitlabUser(),
     ]);
@@ -43,36 +46,53 @@ async function preflight(services, now = new Date()) {
     const unreachable = [...prior].filter(x => !visible.has(x));
     if (unreachable.length)
         throw new Error('Previously pending repositories are no longer visible; refusing to drop retry state');
+    for (const repo of included) {
+        if (services.audit || Object.hasOwn(verified, String(repo.id)))
+            discovery.add(repo.full_name.toLowerCase());
+    }
     const isolatedIds = config.destination.gitlab.isolatedRepositoryIds ?? [];
     for (const id of isolatedIds) {
         const matches = included.filter(repo => repo.id === id);
         if (matches.length !== 1 || matches[0].fork || config.source.github.exclude.some(name => name.toLowerCase() === matches[0].full_name.toLowerCase())) {
             throw new Error('Configured isolated source ID missing, ambiguous or excluded: ' + id);
         }
-        prior.add(matches[0].full_name.toLowerCase());
+        discovery.add(matches[0].full_name.toLowerCase());
     }
-    const selected = (0, policy_1.selectCandidates)(included, config, prior, now);
+    const selected = (0, policy_1.selectCandidates)(included, config, discovery, now);
     const plan = { version: 1, startedAt: now.toISOString(), examined: selected.length,
-        matched: 0, empty: 0, queued: [], errors: [] };
+        matched: 0, cached: 0, empty: 0, queued: [], errors: [] };
     for (const repo of selected) {
+        const key = String(repo.id);
         try {
             const sourceRefs = await provider.githubRefs(repo.clone_url);
             if (Object.keys(sourceRefs).length === 0) {
+                delete verified[key];
                 plan.empty++;
                 continue;
             }
             const target = destinationFor(repo, config, gitlabUser, provider.rootGroup);
+            const fingerprint = (0, checkpoint_1.fingerprintRefs)(sourceRefs);
+            const previous = verified[key];
+            if (!services.audit && !prior.has(repo.full_name.toLowerCase()) &&
+                previous?.target === target && previous.fingerprint === fingerprint) {
+                plan.cached++;
+                plan.matched++;
+                continue;
+            }
+            delete verified[key];
             const existing = await provider.gitlabRefs(target);
             if (existing === null || Object.keys((0, policy_1.refDifferences)(sourceRefs, existing)).length > 0) {
-                plan.queued.push({ name: repo.full_name, repo: repo.name, owner: repo.owner.login,
+                plan.queued.push({ repositoryId: repo.id, name: repo.full_name, repo: repo.name, owner: repo.owner.login,
                     target, refs: sourceRefs, pushedAt: repo.pushed_at,
                     carriedFromPrevious: prior.has(repo.full_name.toLowerCase()) });
             }
             else {
+                (0, checkpoint_1.recordVerified)(verified, repo.id, target, fingerprint, now);
                 plan.matched++;
             }
         }
         catch (error) {
+            delete verified[key];
             plan.errors.push({ name: repo.full_name, reason: String(error instanceof Error ? error.message : error) });
         }
     }
@@ -83,11 +103,11 @@ async function preflight(services, now = new Date()) {
         plan.queued = plan.queued.filter(x => !unsafe.has(x.name));
     }
     state.writePlan(plan);
-    state.setPending([...plan.queued.map(x => x.name), ...plan.errors.map(x => x.name)]);
+    state.setPending([...plan.queued.map(x => x.name), ...plan.errors.map(x => x.name)], verified);
     (0, state_1.appendSummary)('## Gickup Guard / preflight\n\n' +
-        '| Selected (recent + retry) | Already matched | Needs transfer | Errors | Empty sources |\n' +
-        '| ---: | ---: | ---: | ---: | ---: |\n' +
-        `| ${plan.examined} | ${plan.matched} | ${plan.queued.length} | ${plan.errors.length} | ${plan.empty} |\n`);
+        '| Selected | Already matched | Cached (no GitLab repo reads) | Needs transfer | Errors | Empty sources |\n' +
+        '| ---: | ---: | ---: | ---: | ---: | ---: |\n' +
+        `| ${plan.examined} | ${plan.matched} | ${plan.cached} | ${plan.queued.length} | ${plan.errors.length} | ${plan.empty} |\n`);
     return plan;
 }
 async function transfer(services, plan, ports, deadline) {
@@ -134,10 +154,12 @@ async function transfer(services, plan, ports, deadline) {
     }
     return { rateLimited, attempted };
 }
-async function postflight(services, plan, verified = []) {
+async function postflight(services, plan, verified = [], clock = Date.now) {
     const { provider, state } = services;
+    const checkpoints = state.getVerified();
     const result = { version: 1, verified: [...verified], pending: [...plan.errors] };
     for (const item of plan.queued) {
+        delete checkpoints[String(item.repositoryId)];
         try {
             const actual = await provider.gitlabRefs(item.target);
             if (actual === null) {
@@ -145,7 +167,8 @@ async function postflight(services, plan, verified = []) {
                 continue;
             }
             let differences = (0, policy_1.refDifferences)(item.refs, actual);
-            if (Object.keys(differences).length) {
+            const exact = Object.keys(differences).length === 0;
+            if (!exact) {
                 // A concurrent source push is not part of this run's snapshot. A new
                 // GitLab SHA is acceptable only when it now matches live GitHub.
                 const fresh = await provider.githubRefs('https://github.com/' + item.name + '.git');
@@ -155,13 +178,15 @@ async function postflight(services, plan, verified = []) {
                 result.pending.push({ name: item.name, reason: 'Unverified captured refs: ' + Object.keys(differences).length, kind: 'refs_mismatch' });
                 continue;
             }
+            if (exact)
+                (0, checkpoint_1.recordVerified)(checkpoints, item.repositoryId, item.target, (0, checkpoint_1.fingerprintRefs)(item.refs), new Date(clock()));
             result.verified.push(item.name);
         }
         catch (error) {
             result.pending.push({ name: item.name, reason: error instanceof Error ? error.message : String(error) });
         }
     }
-    state.setPending(result.pending.map(x => x.name));
+    state.setPending(result.pending.map(x => x.name), checkpoints);
     state.writeResult(result);
     (0, state_1.appendSummary)('## Gickup Guard / postflight\n\n' +
         '| Verified against initial refs | Still pending |\n| ---: | ---: |\n' +
@@ -173,7 +198,7 @@ async function runPipeline(services, ports) {
     const plan = await preflight(services, new Date(ports.clock()));
     // Snapshot and conservative retry backlog are persisted before any transfer.
     const first = await transfer(services, plan, ports);
-    let result = await postflight(services, plan);
+    let result = await postflight(services, plan, [], ports.clock);
     const eligible = new Set(result.pending.filter(x => x.kind && first.rateLimited.has(x.name)).map(x => x.name));
     const retry = plan.queued.filter(item => eligible.has(item.name));
     if (retry.length) {
@@ -184,7 +209,7 @@ async function runPipeline(services, ports) {
         if (attempt.attempted.size) {
             // Retain every unresolved item outside the actual retry and accumulate verified names.
             result = await postflight(services, { ...plan, queued: retry.filter(x => attempt.attempted.has(x.name)),
-                errors: result.pending.filter(x => !attempt.attempted.has(x.name)) }, result.verified);
+                errors: result.pending.filter(x => !attempt.attempted.has(x.name)) }, result.verified, ports.clock);
         }
     }
     if (result.pending.length)

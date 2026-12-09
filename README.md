@@ -16,14 +16,14 @@ Gickup Guard gives each run a clear result: **which repositories were already cu
 
 | Step | What happens |
 | --- | --- |
-| **Check** | Read Git refs for repositories pushed within your activity window and for previous failures. Compare their branch and tag SHAs with GitLab. |
+| **Check** | Read GitHub refs for tracked repositories, new activity and previous failures. A matching verified checkpoint skips per-repository GitLab reads; otherwise compare source refs with GitLab. |
 | **Copy** | Ask Gickup to transfer only repositories with missing or different refs. Repositories that already match are skipped. |
 | **Verify** | Recheck the GitLab refs against the snapshot captured before the transfer. A newer ref is accepted only when it also matches the current GitHub source. |
-| **Retry** | Keep unfinished repositories in the private caller repository's Actions artifacts for the next run, even if they are now older than the activity window. |
+| **Retry** | Keep unfinished repositories and verified checkpoints together in the private caller repository's Actions artifact, even after the activity window. |
 
 For confirmed GitLab push HTTP 429, the guard verifies destination SHAs first and then performs one targeted retry of the still-unverified repositories after a 60-second cooldown. Extra transfer budget is capped at five minutes from the start of cooldown. Unknown, conflicting and non-rate-limit failures remain in the retry artifact; a failed verification read cannot authorize another push. See [GitLab rate limits](https://docs.gitlab.com/user/gitlab_com/rate_limits/).
 
-A passing run means **all selected Git refs were confirmed** at the destination. A failed run identifies the unresolved repositories and retains them for the next attempt.
+A passing run means **all selected Git refs match an earlier verified checkpoint or were confirmed in this run**. Each checkpoint binds the immutable GitHub repository ID, GitLab destination, SHA-256 of sorted branch/tag refs and verification timestamp. Pending entries and changed identities bypass the cache. Use Action input `audit: 'true'` for a full inventory verification that bypasses all checkpoints. On first adoption, unknown inactive repositories are discovered by activity or an explicit audit, avoiding a sudden full-inventory request burst. A failed run identifies the unresolved repositories and retains them for the next attempt.
 
 ### The limit of that guarantee
 

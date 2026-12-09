@@ -1,5 +1,6 @@
-import type { Pending, Plan, PostResult } from './types';
+import type { Pending, Plan, PostResult, VerifiedRepos } from './types';
 import { validatePending } from './policy';
+import { validateVerified } from './checkpoint';
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -22,13 +23,16 @@ export class FileState {
     return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
   }
   initializePending(): void {
-    this.write('pending.json', { version: 1, names: [] } satisfies Pending);
+    this.write('pending.json', { version: 1, names: [], verified: {} } satisfies Pending);
   }
   getPending(): Set<string> {
     return validatePending(this.read<Pending>('pending.json', { version: 1, names: [] }));
   }
-  setPending(names: Iterable<string>): void {
-    this.write('pending.json', { version: 1, names: [...new Set(names)].sort() } satisfies Pending);
+  getVerified(): VerifiedRepos {
+    return validateVerified(this.read<Pending>('pending.json', { version: 1, names: [] }).verified);
+  }
+  setPending(names: Iterable<string>, verified = this.getVerified()): void {
+    this.write('pending.json', { version: 1, names: [...new Set(names)].sort(), verified: validateVerified(verified) } satisfies Pending);
   }
   writePlan(plan: Plan): void { this.write('plan.json', plan); }
   writeResult(result: PostResult): void { this.write('result.json', result); }

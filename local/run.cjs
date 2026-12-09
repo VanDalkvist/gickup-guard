@@ -1,5 +1,6 @@
 'use strict';
 const {validatePending}=require('../dist/policy.js');
+const {validateVerified}=require('../dist/checkpoint.js');
 async function runLocal({store,provider,config,pipeline,ports,workspace,githubToken,gitlabToken,full=false,runId=null}){
  const release=store.acquire();if(!release)return {status:'busy',reason:'lock_present'};
  let receipt=null;
@@ -15,13 +16,14 @@ async function runLocal({store,provider,config,pipeline,ports,workspace,githubTo
   let plan,result,baselinePending=false;
   const state={
    getPending:()=>new Set(prior),
+   getVerified:()=>validateVerified(store.read('pending.json')?.verified),
    writePlan(value){plan=value;store.write('plan.json',value);baselinePending=true;},
-   setPending(names){
+   setPending(names,verified=state.getVerified()){
     const values=[...validatePending({version:1,names:[...names]})].sort();
-    store.write('pending.json',{version:1,names:values});
+    store.write('pending.json',{version:1,names:values,verified:validateVerified(verified)});
     if(baselinePending){
      store.write('baseline.json',{version:1,startedAt:plan.startedAt});baselinePending=false;
-     receipt.phase='transfer_verify';Object.assign(receipt.counts,{examined:plan.examined,matched:plan.matched,empty:plan.empty,queued:plan.queued.length,pending:values.length});save();
+     receipt.phase='transfer_verify';Object.assign(receipt.counts,{examined:plan.examined,matched:plan.matched,cached:plan.cached??0,empty:plan.empty,queued:plan.queued.length,pending:values.length});save();
     }else{receipt.counts.pending=values.length;save();}
    },
    writeResult(value){result=value;store.write('result.json',value);receipt.counts.verified=value.verified.length;receipt.counts.pending=value.pending.length;save();}
@@ -35,7 +37,7 @@ async function runLocal({store,provider,config,pipeline,ports,workspace,githubTo
    for(const repo of all)if(owners.has(repo.owner.login.toLowerCase())&&!repo.fork&&!exclusions.has(repo.full_name.toLowerCase()))prior.add(repo.full_name.toLowerCase());
   }
   let completed=false;
-  try{await pipeline({provider,state,config,workspace,githubToken,gitlabToken},ports);completed=true;}catch{}
+  try{await pipeline({provider,state,config,workspace,githubToken,gitlabToken,audit:full},ports);completed=true;}catch{}
   const pending=validatePending(store.read('pending.json')).size;
   const proved=result&&result.pending.length===pending;
   receipt.status=completed&&proved&&pending===0?'complete':proved&&pending>0?'review':'failed';

@@ -7,8 +7,8 @@ test('immutable ID isolates reused name, retains old target and ordinary route',
  const config=validateConfig({version:1,source:{github:{owners:[{name:'example',kind:'user',minVisible:1}],excludeForks:true,exclude:[]}},destination:{gitlab:{visibility:'private',isolatedRepositoryIds:[123]}},sync:{activityHours:48}});
  const now=Date.parse('2026-12-05T00:00:00Z'),ref={'refs/heads/main':'a'.repeat(40)},old={'refs/heads/main':'b'.repeat(40)};
  const repos=[{id:123,name:'reused',full_name:'example/reused',owner:{login:'example'},pushed_at:'2020-01-01T00:00:00Z',fork:false,clone_url:'https://github.com/example/reused.git'},{id:124,name:'normal',full_name:'example/normal',owner:{login:'example'},pushed_at:new Date(now-1000).toISOString(),fork:false,clone_url:'https://github.com/example/normal.git'}];
- let pending=new Set(),result;const calls=[],reads=[],groups=[],targets=new Map([['mirror/reused',old]]);
- const state={getPending:()=>new Set(pending),writePlan(){},setPending:n=>pending=new Set(n),writeResult:r=>result=r};
+ let pending=new Set(),result,verified={};const calls=[],reads=[],groups=[],targets=new Map([['mirror/reused',old]]);
+ const state={getPending:()=>new Set(pending),getVerified:()=>structuredClone(verified),writePlan(){},setPending:(n,v=verified)=>{pending=new Set(n);verified=v},writeResult:r=>result=r};
  const provider={rootGroup:'backup',githubRepositories:async()=>repos,githubUser:async()=>'example',gitlabUser:async()=>'mirror',verifyRootGroup:async()=>1,githubRefs:async()=>ref,gitlabRefs:async t=>{reads.push(t);return targets.get(t)??null},ensurePrivateSubgroup:async slug=>{groups.push(slug);return 'backup/'+slug}};
  const services={provider,state,config,workspace:'fixture',githubToken:'fake',gitlabToken:'fake'};
  await runPipeline(services,{clock:()=>now,sleep:async()=>assert.fail('unexpected retry'),transfer:(owner,namespace,names)=>{calls.push([owner,namespace,names]);for(const n of names)targets.set(namespace+'/'+n,ref);return {failed:false,rateLimited:[]}}});

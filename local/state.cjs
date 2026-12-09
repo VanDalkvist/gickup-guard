@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {validatePending}=require('../dist/policy.js');
+const {validateVerified}=require('../dist/checkpoint.js');
 const natural=x=>Number.isSafeInteger(x)&&x>=0;
 const safeTime=x=>typeof x==='string'&&Number.isFinite(Date.parse(x));
 function createStore(directory){
@@ -42,7 +43,7 @@ function seed(store,raw,plan,now=Date.now()){
   // The downloaded queue can be postflight or the conservative preflight queue.
   const candidates=validatePending({version:1,names:[...plan.queued,...plan.errors].map(x=>x?.name)});
   if(names.some(n=>!candidates.has(n)))throw Error('migration_artifact_mismatch');
-  store.write('pending.json',{version:1,names});
+  store.write('pending.json',{version:1,names,verified:validateVerified(raw.verified)});
   store.write('baseline.json',{version:1,startedAt:plan.startedAt});
   return {status:'seeded',pending:names.length};
  }finally{release();}
@@ -55,7 +56,7 @@ function inspect(store){
   const valid=baseline?.version===1&&safeTime(baseline.startedAt);
   const states=['running','complete','review','failed','blocked'];
   const reasons=['verified','pending_repositories','provider_or_state_failure','discovery_gap','seed_required','credentials_missing','lock_present','invalid_config','transport_unavailable'];
-  const counts={};for(const k of ['examined','matched','empty','queued','verified','pending'])if(natural(receipt?.counts?.[k]))counts[k]=receipt.counts[k];
+  const counts={};for(const k of ['examined','matched','cached','empty','queued','verified','pending'])if(natural(receipt?.counts?.[k]))counts[k]=receipt.counts[k];
   return {runId:typeof receipt?.runId==='string'&&/^[a-f0-9-]{36}$/.test(receipt.runId)?receipt.runId:null,status:locked?'locked':!valid||pending===null?'uninitialized':states.includes(receipt?.status)?(receipt.status==='running'?'interrupted':receipt.status):'ready',lockPresent:locked,pending:count,
     baselineAt:valid?baseline.startedAt:null,startedAt:safeTime(receipt?.startedAt)?receipt.startedAt:null,finishedAt:safeTime(receipt?.finishedAt)?receipt.finishedAt:null,
     phase: ['preflight','transfer_verify','finished'].includes(receipt?.phase)?receipt.phase:null,reason:reasons.includes(receipt?.reason)?receipt.reason:null,counts};

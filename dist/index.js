@@ -6,6 +6,7 @@ const state_1 = require("./state");
 const pipeline_1 = require("./pipeline");
 const transport_1 = require("./transport");
 const policy_1 = require("./policy");
+const checkpoint_1 = require("./checkpoint");
 const fs = require('node:fs');
 const path = require('node:path');
 const child = require('node:child_process');
@@ -52,11 +53,11 @@ async function restore() {
         const result = child.spawnSync('unzip', ['-p', file, 'pending.json'], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 });
         if (result.status !== 0)
             throw new Error('Cannot extract prior pending.json artifact');
-        const names = (0, policy_1.validatePending)(JSON.parse(result.stdout));
-        // Preserve original case if present in the artifact. Matching is case-insensitive.
         const raw = JSON.parse(result.stdout);
-        state.setPending(raw.names);
-        process.stdout.write('Restored ' + names.size + ' previously pending repository names\n');
+        const names = (0, policy_1.validatePending)(raw);
+        const verified = (0, checkpoint_1.validateVerified)(raw.verified);
+        state.setPending(raw.names, verified);
+        process.stdout.write('Restored ' + names.size + ' pending repositories and ' + Object.keys(verified).length + ' verified checkpoints\n');
     }
     finally {
         fs.rmSync(file, { force: true });
@@ -74,7 +75,7 @@ async function run() {
     const config = (0, config_1.readConfig)(requiredEnv('GG_CONFIG'), workspace);
     const state = new state_1.FileState(workspace);
     await (0, pipeline_1.runPipeline)({ provider: new api_1.Providers(githubToken, gitlabToken, group), config, state,
-        workspace, githubToken, gitlabToken }, { transfer: transport_1.runGickup, clock: Date.now,
+        workspace, githubToken, gitlabToken, audit: process.env.GG_AUDIT === 'true' }, { transfer: transport_1.runGickup, clock: Date.now,
         sleep: ms => new Promise(resolve => setTimeout(resolve, ms)) });
 }
 async function main() {

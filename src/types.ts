@@ -30,6 +30,7 @@ export interface GithubRepo {
 }
 
 export interface PlannedItem {
+  repositoryId?: number;
   name: string;
   repo: string;
   owner: string;
@@ -48,14 +49,23 @@ export interface Plan {
   startedAt: string;
   examined: number;
   matched: number;
+  cached: number;
   empty: number;
   queued: PlannedItem[];
   errors: PlanError[];
 }
 
+export interface VerifiedRepo {
+  target: string;
+  fingerprint: string;
+  verifiedAt: string;
+}
+export type VerifiedRepos = Record<string, VerifiedRepo>;
+
 export interface Pending {
   version: 1;
   names: string[];
+  verified?: VerifiedRepos;
 }
 
 export interface PostResult {

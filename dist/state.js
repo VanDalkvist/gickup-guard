@@ -4,6 +4,7 @@ exports.FileState = void 0;
 exports.appendSummary = appendSummary;
 exports.hideToken = hideToken;
 const policy_1 = require("./policy");
+const checkpoint_1 = require("./checkpoint");
 const fs = require('node:fs');
 const path = require('node:path');
 class FileState {
@@ -26,13 +27,16 @@ class FileState {
         return JSON.parse(fs.readFileSync(file, 'utf8'));
     }
     initializePending() {
-        this.write('pending.json', { version: 1, names: [] });
+        this.write('pending.json', { version: 1, names: [], verified: {} });
     }
     getPending() {
         return (0, policy_1.validatePending)(this.read('pending.json', { version: 1, names: [] }));
     }
-    setPending(names) {
-        this.write('pending.json', { version: 1, names: [...new Set(names)].sort() });
+    getVerified() {
+        return (0, checkpoint_1.validateVerified)(this.read('pending.json', { version: 1, names: [] }).verified);
+    }
+    setPending(names, verified = this.getVerified()) {
+        this.write('pending.json', { version: 1, names: [...new Set(names)].sort(), verified: (0, checkpoint_1.validateVerified)(verified) });
     }
     writePlan(plan) { this.write('plan.json', plan); }
     writeResult(result) { this.write('result.json', result); }

@@ -19,6 +19,11 @@ inputs:
     description: Private root group path on GitLab for organization backups
     required: true
 
+  audit:
+    description: Verify every eligible destination and refresh checkpoints (manual full audit)
+    required: false
+    default: 'false'
+
 runs:
   using: composite
   steps:
@@ -36,9 +41,10 @@ runs:
         GG_GITLAB_TOKEN: ${{ inputs.gitlab-token }}
         GG_GITLAB_GROUP: ${{ inputs.gitlab-group }}
         GG_CONFIG: ${{ inputs.config }}
+        GG_AUDIT: ${{ inputs.audit }}
       run: node "$GITHUB_ACTION_PATH/dist/index.js" run
 
-    - name: Persist retry queue
+    - name: Persist backup checkpoints and retry queue
       if: always()
       uses: actions/upload-artifact@v4
       with:
