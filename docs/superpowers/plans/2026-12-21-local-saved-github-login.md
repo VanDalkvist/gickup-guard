@@ -6,3 +6,7 @@ Goal: let the existing local PM2 backup use the same stored GitHub login as loca
 - [ ] Resolve stored credential with a no-refresh GitHub CLI, pinned GitHub hostname, clean native PATH/HOME, no prompt or inherited token overrides, bounded command time/output. Capture a credential solely in process memory; fail closed if missing, unsupported or stalled. Never report raw CLI output, login, config path, or credential.
 - [ ] Preserve GitHub owner identity, owner floors, isolated source checks, sources, destinations, native Git push and pending/checkpoint. Keep one PM2 owner and the existing 02:00 UTC slot.
 - [ ] Verify explicit and default routes separately, saved credential absent/timeout/invalid output, auth subprocess environment, lock before auth, identity guard, and scope of host/PM2 env. Publish only validated releases and provide one local opt-in value; actual unattended Keychain/auth and scheduled run require an operator receipt.
+
+## Fixture evidence
+
+Full package typecheck and 33/33 synthetic tests PASS. New tests cover no saved login/timeout, no parent environment or token fallback, no credential refresh, unchanged PAT mode, busy lock refusal, and identity/roster fails closed. Source checks confirm the macOS scheduler behavior is unchanged. An unattended Mac Keychain read and live scheduled receipt are still required.
