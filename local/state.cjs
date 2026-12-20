@@ -5,6 +5,7 @@ const {validateVerified}=require('../dist/checkpoint.js');
 const {sanitizeDiagnostic}=require('../dist/receipt-diagnostics.js');
 const natural=x=>Number.isSafeInteger(x)&&x>=0;
 const safeTime=x=>typeof x==='string'&&Number.isFinite(Date.parse(x));
+const stateDirectory=home=>path.join(home,'.local','state','gickup-guard','.gickup-guard');
 function createStore(directory){
  if(!path.isAbsolute(directory))throw Error('invalid_state_directory');
  function prepare(){
@@ -64,4 +65,4 @@ function inspect(store){
     phase: ['preflight','transfer_verify','finished'].includes(receipt?.phase)?receipt.phase:null,reason:reasons.includes(receipt?.reason)?receipt.reason:null,counts};
  }catch{return {status:'blocked',reason:'state_unavailable',lockPresent:null,pending:null,counts:{}};}
 }
-module.exports={createStore,seed,inspect};
+module.exports={stateDirectory,createStore,seed,inspect};

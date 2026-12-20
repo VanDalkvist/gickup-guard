@@ -1,6 +1,6 @@
 {
   "name": "gickup-guard",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "private": true,
   "description": "Verify GitHub-to-GitLab mirrors by SHA. Sync only changed repos with Gickup and retry incomplete backups.",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "node": ">=24"
   },
   "exports": {
-    "./local": "./local/index.cjs"
+    "./local": "./local/index.cjs",
+    "./local-activity": "./local/activity.cjs"
   }
 }

@@ -1,10 +1,10 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 const {homedir}=require('node:os'),path=require('node:path'),fs=require('node:fs'),{spawn}=require('node:child_process');
-const {createStore,seed,inspect}=require('./state.cjs');
+const {stateDirectory,createStore,seed,inspect}=require('./state.cjs');
 const {resolveGitHubSource}=require('./github-auth.cjs');
 function createLocalBackup({home=homedir(),env=process.env}={}){
- const directory=path.join(home,'.local','state','gickup-guard','.gickup-guard');
+ const directory=stateDirectory(home);
  const configFile=env.BACKUP_CONFIG??path.join(home,'Projects','space_backup','github-backup','config.json');
  const store=createStore(directory);
  async function execute(full){
