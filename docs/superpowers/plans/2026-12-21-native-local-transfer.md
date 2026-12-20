@@ -1,0 +1,12 @@
+# Native local backup transfer
+
+Intent: existing PM2 `varc backup` mirrors GitHub to GitLab on a Mac with no Docker or new global software. Cloud Actions stays pinned and on its established container transport. Base e269d28def7fded7ebf07773655a0606fb8afdc6; Arch Loop baseline 7442afa2cb6089484e17038d51ab322115fa855e.
+
+Context / scope: review existing provider trust boundary, exact plan item, transfer adapter, worker composition, and postflight/canonical receipts. Existing Gickup upstream Darwin ARM executable is available but its bare short-name include can bypass org selection; current Guard has a duplicate-name preflight guard but cannot turn it into an immutable qualified transfer. Use OS Git with direct HTTPS repository paths derived from each vetted plan item. Do not create a second planner, revise cloud, alter schedule, edit stale lock/queue, migrate or run on any real account.
+
+- [ ] Define native transfer input from existing verified plan items and use async-capable injection; preserve separate cloud function and SHA/postflight logic.
+- [ ] Test safe GitLab project get/create for exact validated private path and named namespace; reject host/path/visibility mismatch. Do not configure pull mirrors or store a provider credential in a repo URL.
+- [ ] Stage exact heads/tags in an owner-only ephemeral bare repository; fail if fetched refs changed since planning, including annotated tag raw SHA and peeled commit. Continue only after verified provider identity, then atomic push without force, deletion or pruning. Disable user/system Git configuration, hooks, prompts and redirects. Tokens scoped to HTTPS origin using current Git env auth scheme only; no raw argv credentials or stderr propagation.
+- [ ] Preserve old behavior that only Git refs are in scope. LFS objects, wikis, issues and GitLab settings are out of scope (inform users); leave provider default-branch metadata untouched. Avoid presenting any proof beyond verified Git refs.
+- [ ] Run isolated bare-repo fixtures for non-force divergent destination, annotated tags, planned snapshot mismatch, failed temporary work tree cleanup, and synthetic GitLab privacy/namespace behavior. Cloud code/config must not change behavior.
+- [ ] Review exact source with independent architecture and product checks, persist evidence, then tag next Guard patch only if validation is available. Update existing brick using its normal targeted lifecycle; no Mac or real remote run by assistant. Stale lock recovery is unrelated operator action.
