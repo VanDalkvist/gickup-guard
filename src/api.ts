@@ -151,8 +151,8 @@ export class Providers {
     return refs(data.http_url_to_repo, this.gitEnvironment);
   }
 
-  githubRefs(url: string): Promise<RefMap> {
+  githubRefs(url: string, read: typeof refs = refs): Promise<RefMap> {
     if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(url)) throw new Error('Unexpected GitHub clone URL');
-    return refs(url, this.gitEnvironment);
+    return read(url, this.gitEnvironment);
   }
 }

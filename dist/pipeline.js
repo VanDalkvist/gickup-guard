@@ -72,10 +72,20 @@ async function preflight(services, now = new Date()) {
         matched: 0, cached: 0, empty: 0, queued: [], errors: [] };
     let checked = 0;
     notifyProgress(services, { stage: 'checking', checked, total: selected.length });
-    for (const repo of selected) {
+    const sourceReader = !services.audit && services.sourceReader;
+    const width = 3;
+    let window = [];
+    for (const [index, repo] of selected.entries()) {
+        if (sourceReader && index % width === 0) {
+            window = await Promise.allSettled(selected.slice(index, index + width)
+                .map(item => Promise.resolve().then(() => sourceReader(item.clone_url))));
+        }
         const key = String(repo.id);
         try {
-            const sourceRefs = await provider.githubRefs(repo.clone_url);
+            const read = window[index % width];
+            if (read?.status === 'rejected')
+                throw read.reason;
+            const sourceRefs = read ? read.value : await provider.githubRefs(repo.clone_url);
             if (Object.keys(sourceRefs).length === 0) {
                 delete verified[key];
                 plan.empty++;

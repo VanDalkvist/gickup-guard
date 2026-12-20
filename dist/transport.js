@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.GICKUP_IMAGE = void 0;
 exports.gitEnv = gitEnv;
 exports.refs = refs;
+exports.createLocalSourceReader = createLocalSourceReader;
 exports.quoteYaml = quoteYaml;
 exports.gickupConfig = gickupConfig;
 exports.rateLimitedRepos = rateLimitedRepos;
@@ -25,12 +26,18 @@ function gitEnv(ghToken, glToken) {
         GIT_CONFIG_VALUE_1: basic('oauth2', glToken),
     };
 }
-async function refs(url, env) {
+const refReadOptions = { encoding: 'utf8', timeout: 90000, maxBuffer: 8 * 1024 * 1024 };
+const gitReadDelay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const retryableRead = /429|too many requests|502|503|504|timeout|connection reset/i;
+const explicitHttp429 = /\b(?:requested URL returned error: |HTTP(?:\/\S+)? )429\b/i;
+async function readRefs(url, env, attemptGit, wait, gate) {
     for (let attempt = 0; attempt < 4; attempt++) {
-        const result = child.spawnSync('git', ['ls-remote', url], { env, encoding: 'utf8', timeout: 90000, maxBuffer: 8 * 1024 * 1024 });
+        if (gate)
+            await gate.wait();
+        const result = await attemptGit(url, env);
         if (result.status === 0) {
             const found = {};
-            for (const line of result.stdout.split('\n')) {
+            for (const line of (result.stdout ?? '').split('\n')) {
                 if (!line.includes('\t'))
                     continue;
                 const [sha, ref] = line.split('\t');
@@ -40,13 +47,48 @@ async function refs(url, env) {
             return found;
         }
         const msg = String(result.stderr || result.error?.message || 'git ls-remote failed').split('\n')[0].slice(0, 180);
-        if (attempt < 3 && /429|too many requests|502|503|504|timeout|connection reset/i.test(msg)) {
-            await new Promise(resolve => setTimeout(resolve, 5000 * 2 ** attempt));
+        const throttled = !!gate && explicitHttp429.test(result.stderr ?? '');
+        if (throttled)
+            gate.rateLimited();
+        const retrySignal = result.processTimeout && !result.stderr ? '' : msg;
+        if (attempt < 3 && (throttled || retryableRead.test(retrySignal))) {
+            if (!throttled)
+                await wait(5000 * 2 ** attempt);
             continue;
         }
         throw new Error('Git remote inspection failed: ' + msg.replace(/\/\/[^\s@]+@/g, '//[redacted]@'));
     }
     throw new Error('Git retries exhausted');
+}
+function refs(url, env) {
+    return readRefs(url, env, (target, childEnv) => child.spawnSync('git', ['ls-remote', target], { ...refReadOptions, env: childEnv }), gitReadDelay);
+}
+function asyncGitRead(url, env) {
+    return new Promise(resolve => {
+        // execFile's callback is delivered after child close, including timeout/overflow.
+        const proc = child.execFile('git', ['ls-remote', url], { ...refReadOptions, env, shell: false, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
+            if (!error)
+                return resolve({ status: 0, stdout });
+            const overflow = error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+            const processTimeout = !overflow && error.killed === true;
+            const message = overflow ? 'output limit exceeded' : processTimeout ? 'git ls-remote timeout' : 'git ls-remote failed';
+            resolve({ status: typeof error.code === 'number' ? error.code : null, stderr, processTimeout, error: { message } });
+        });
+        proc.stdin?.end();
+    });
+}
+// A single reader is owned by one native run. Explicit 429 also gates later windows;
+// no headers are available from Git, so conservatively wait a full minute.
+function createLocalSourceReader({ attempt = asyncGitRead, clock = () => performance.now(), wait = gitReadDelay } = {}) {
+    let resumeAt = 0;
+    const gate = {
+        async wait() {
+            while (resumeAt > clock())
+                await wait(Math.max(1, Math.ceil(resumeAt - clock())));
+        },
+        rateLimited() { resumeAt = Math.max(resumeAt, clock() + 60_000); }
+    };
+    return (url, env) => readRefs(url, env, attempt, wait, gate);
 }
 function quoteYaml(value) {
     return JSON.stringify(value);

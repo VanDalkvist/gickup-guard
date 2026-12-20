@@ -20,12 +20,21 @@ export function gitEnv(ghToken: string, glToken: string): Record<string, string>
   } as Record<string, string>;
 }
 
-export async function refs(url: string, env: Record<string, string>): Promise<RefMap> {
+type GitReadResult = { status: number | null; stdout?: string; stderr?: string; processTimeout?: boolean; error?: { message?: string } };
+type GitReadAttempt = (url: string, env: Record<string, string>) => GitReadResult | Promise<GitReadResult>;
+const refReadOptions = { encoding: 'utf8', timeout: 90000, maxBuffer: 8 * 1024 * 1024 };
+const gitReadDelay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+const retryableRead = /429|too many requests|502|503|504|timeout|connection reset/i;
+const explicitHttp429 = /\b(?:requested URL returned error: |HTTP(?:\/\S+)? )429\b/i;
+
+async function readRefs(url: string, env: Record<string, string>, attemptGit: GitReadAttempt, wait: typeof gitReadDelay,
+  gate?: { wait(): Promise<void>; rateLimited(): void }): Promise<RefMap> {
   for (let attempt = 0; attempt < 4; attempt++) {
-    const result = child.spawnSync('git', ['ls-remote', url], { env, encoding: 'utf8', timeout: 90000, maxBuffer: 8 * 1024 * 1024 });
+    if (gate) await gate.wait();
+    const result = await attemptGit(url, env);
     if (result.status === 0) {
       const found: RefMap = {};
-      for (const line of result.stdout.split('\n')) {
+      for (const line of (result.stdout ?? '').split('\n')) {
         if (!line.includes('\t')) continue;
         const [sha, ref] = line.split('\t');
         if (ref.startsWith('refs/heads/') || ref.startsWith('refs/tags/')) found[ref] = sha;
@@ -33,13 +42,49 @@ export async function refs(url: string, env: Record<string, string>): Promise<Re
       return found;
     }
     const msg = String(result.stderr || result.error?.message || 'git ls-remote failed').split('\n')[0].slice(0, 180);
-    if (attempt < 3 && /429|too many requests|502|503|504|timeout|connection reset/i.test(msg)) {
-      await new Promise(resolve => setTimeout(resolve, 5000 * 2 ** attempt));
+    const throttled = !!gate && explicitHttp429.test(result.stderr ?? '');
+    if (throttled) gate.rateLimited();
+    const retrySignal = result.processTimeout && !result.stderr ? '' : msg;
+    if (attempt < 3 && (throttled || retryableRead.test(retrySignal))) {
+      if (!throttled) await wait(5000 * 2 ** attempt);
       continue;
     }
     throw new Error('Git remote inspection failed: ' + msg.replace(/\/\/[^\s@]+@/g, '//[redacted]@'));
   }
   throw new Error('Git retries exhausted');
+}
+
+export function refs(url: string, env: Record<string, string>): Promise<RefMap> {
+  return readRefs(url, env, (target, childEnv) => child.spawnSync('git', ['ls-remote', target], {...refReadOptions, env: childEnv}), gitReadDelay);
+}
+
+function asyncGitRead(url: string, env: Record<string, string>): Promise<GitReadResult> {
+  return new Promise(resolve => {
+    // execFile's callback is delivered after child close, including timeout/overflow.
+    const proc = child.execFile('git', ['ls-remote', url], {...refReadOptions, env, shell: false, killSignal: 'SIGKILL'},
+      (error: {code?: unknown; killed?: boolean} | null, stdout: string, stderr: string) => {
+        if (!error) return resolve({ status: 0, stdout });
+        const overflow = error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+        const processTimeout = !overflow && error.killed === true;
+        const message = overflow ? 'output limit exceeded' : processTimeout ? 'git ls-remote timeout' : 'git ls-remote failed';
+        resolve({ status: typeof error.code === 'number' ? error.code : null, stderr, processTimeout, error: { message } });
+      });
+    proc.stdin?.end();
+  });
+}
+
+// A single reader is owned by one native run. Explicit 429 also gates later windows;
+// no headers are available from Git, so conservatively wait a full minute.
+export function createLocalSourceReader({ attempt = asyncGitRead, clock = () => performance.now(), wait = gitReadDelay }:
+  { attempt?: GitReadAttempt; clock?: () => number; wait?: typeof gitReadDelay } = {}): typeof refs {
+  let resumeAt = 0;
+  const gate = {
+    async wait() {
+      while (resumeAt > clock()) await wait(Math.max(1, Math.ceil(resumeAt - clock())));
+    },
+    rateLimited() { resumeAt = Math.max(resumeAt, clock() + 60_000); }
+  };
+  return (url, env) => readRefs(url, env, attempt, wait, gate);
 }
 
 export function quoteYaml(value: string): string {

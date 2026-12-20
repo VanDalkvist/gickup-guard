@@ -166,10 +166,10 @@ class Providers {
         }
         return (0, transport_1.refs)(data.http_url_to_repo, this.gitEnvironment);
     }
-    githubRefs(url) {
+    githubRefs(url, read = transport_1.refs) {
         if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(url))
             throw new Error('Unexpected GitHub clone URL');
-        return (0, transport_1.refs)(url, this.gitEnvironment);
+        return read(url, this.gitEnvironment);
     }
 }
 exports.Providers = Providers;

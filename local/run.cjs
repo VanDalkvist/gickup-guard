@@ -3,7 +3,7 @@ const {validatePending}=require('../dist/policy.js');
 const {validateVerified}=require('../dist/checkpoint.js');
 const {inspectProvider,failureDiagnostic,BackupFailure}=require('../dist/receipt-diagnostics.js');
 const {readProgress,readLastOutcome}=require('./receipt-progress.cjs');
-async function runLocal({store,provider,config,pipeline,ports,workspace,githubToken,gitlabToken,full=false,runId=null}){
+async function runLocal({store,provider,config,pipeline,ports,workspace,githubToken,gitlabToken,full=false,runId=null,sourceReader}){
  const release=store.acquire();if(!release)return {status:'busy',reason:'lock_present'};
  let receipt=null,lastOutcome=null,lastProgressAt=-Infinity,lastProgress=null;
  const withLast=()=>lastOutcome?{lastOutcome}:{};
@@ -52,7 +52,7 @@ async function runLocal({store,provider,config,pipeline,ports,workspace,githubTo
    for(const repo of all)if(owners.has(repo.owner.login.toLowerCase())&&!repo.fork&&!exclusions.has(repo.full_name.toLowerCase()))prior.add(repo.full_name.toLowerCase());
   }
   let completed=false;
-  try{await pipeline({provider,state,config,workspace,githubToken,gitlabToken,audit:full,progress},ports);completed=true;}catch(error){diagnostic=failureDiagnostic(error,receipt.phase);}
+  try{await pipeline({provider,state,config,workspace,githubToken,gitlabToken,audit:full,progress,sourceReader},ports);completed=true;}catch(error){diagnostic=failureDiagnostic(error,receipt.phase);}
   const pending=validatePending(store.read('pending.json')).size;
   const proved=result&&result.pending.length===pending;
   receipt.status=completed&&proved&&pending===0?'complete':proved&&pending>0?'review':'failed';
