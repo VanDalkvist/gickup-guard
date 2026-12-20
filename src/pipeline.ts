@@ -144,8 +144,8 @@ async function transfer(services: RunServices, plan: Plan, ports: RunPorts, dead
       const timeout = deadline === undefined ? TRANSFER_TIMEOUT_MS : Math.min(TRANSFER_TIMEOUT_MS, deadline - ports.clock());
       if (timeout <= 0) break;
       for (const item of items) attempted.add(item.name);
-      const outcome = ports.transfer(ownerName, namespace, items.map(x => x.repo), config.source.github.exclude,
-        workspace, githubToken, gitlabToken, timeout);
+      const outcome = await ports.transfer(ownerName, namespace, items.map(x => x.repo), config.source.github.exclude,
+        workspace, githubToken, gitlabToken, timeout, items);
       if (outcome.failed) {
         for (const item of items) if (outcome.rateLimited.includes(item.name)) rateLimited.add(item.name);
         process.stdout.write('::warning::Transfer reported an error for a configured owner; verifying refs\n');

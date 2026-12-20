@@ -140,7 +140,7 @@ async function transfer(services, plan, ports, deadline) {
                 break;
             for (const item of items)
                 attempted.add(item.name);
-            const outcome = ports.transfer(ownerName, namespace, items.map(x => x.repo), config.source.github.exclude, workspace, githubToken, gitlabToken, timeout);
+            const outcome = await ports.transfer(ownerName, namespace, items.map(x => x.repo), config.source.github.exclude, workspace, githubToken, gitlabToken, timeout, items);
             if (outcome.failed) {
                 for (const item of items)
                     if (outcome.rateLimited.includes(item.name))

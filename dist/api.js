@@ -2,6 +2,9 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Providers = exports.ApiError = void 0;
 const transport_1 = require("./transport");
+class TransferBudgetError extends Error {
+    constructor() { super('GitLab operation exceeded transfer budget'); }
+}
 class ApiError extends Error {
     status;
     provider;
@@ -16,14 +19,16 @@ class Providers {
     githubToken;
     gitlabToken;
     rootGroup;
+    rejectRedirects;
     gitEnvironment;
-    constructor(githubToken, gitlabToken, rootGroup) {
+    constructor(githubToken, gitlabToken, rootGroup, rejectRedirects = false) {
         this.githubToken = githubToken;
         this.gitlabToken = gitlabToken;
         this.rootGroup = rootGroup;
+        this.rejectRedirects = rejectRedirects;
         this.gitEnvironment = (0, transport_1.gitEnv)(githubToken, gitlabToken);
     }
-    async request(url, provider, method = 'GET', data) {
+    async request(url, provider, method = 'GET', data, deadline) {
         const headers = provider === 'github' ? {
             Authorization: 'Bearer ' + this.githubToken,
             Accept: 'application/vnd.github+json',
@@ -31,16 +36,25 @@ class Providers {
         } : { 'PRIVATE-TOKEN': this.gitlabToken, Accept: 'application/json' };
         if (data !== undefined)
             headers['Content-Type'] = 'application/json';
+        const remaining = () => deadline === undefined ? Infinity : Math.floor(deadline - performance.now());
+        const pause = async (ms) => {
+            if (remaining() <= ms)
+                throw new TransferBudgetError();
+            await new Promise(resolve => setTimeout(resolve, ms));
+        };
         for (let attempt = 0; attempt < 4; attempt++) {
+            const time = Math.min(30000, remaining());
+            if (time < 1)
+                throw new TransferBudgetError();
             try {
                 const response = await fetch(url, { method, headers, body: data ? JSON.stringify(data) : undefined,
-                    signal: AbortSignal.timeout(30000) });
+                    signal: AbortSignal.timeout(time), ...(this.rejectRedirects ? { redirect: 'error' } : {}) });
                 if (response.status === 404 && method === 'GET')
                     return null;
                 if ([429, 500, 502, 503, 504].includes(response.status) && attempt < 3) {
                     const retry = response.headers.get('retry-after') || '';
                     const ms = /^\d+$/.test(retry) ? Math.min(60000, Number(retry) * 1000) : 5000 * 2 ** attempt;
-                    await new Promise(resolve => setTimeout(resolve, ms));
+                    await pause(ms);
                     continue;
                 }
                 if (!response.ok)
@@ -48,11 +62,11 @@ class Providers {
                 return await response.json();
             }
             catch (err) {
-                if (err instanceof ApiError)
+                if (err instanceof ApiError || err instanceof TransferBudgetError)
                     throw err;
                 if (attempt === 3)
                     throw new Error(provider + ' API unavailable after retries');
-                await new Promise(resolve => setTimeout(resolve, 5000 * 2 ** attempt));
+                await pause(5000 * 2 ** attempt);
             }
         }
         throw new Error('API retries exhausted');
@@ -76,8 +90,8 @@ class Providers {
         }
         throw new Error('GitHub repository pagination exceeded safety limit');
     }
-    async gitlabUser() {
-        const data = await this.request('https://gitlab.com/api/v4/user', 'gitlab');
+    async gitlabUser(deadline) {
+        const data = await this.request('https://gitlab.com/api/v4/user', 'gitlab', 'GET', undefined, deadline);
         if (typeof data?.username !== 'string')
             throw new Error('GitLab token cannot resolve personal namespace');
         return data.username;
@@ -102,6 +116,43 @@ class Providers {
             throw new Error('GitLab subgroup not private or not owned by configured root');
         }
         return destination;
+    }
+    async preparePrivateProject(target, deadline) {
+        if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(target) || target.split('/').some(part => part === '.' || part === '..')) {
+            throw new Error('Invalid mirror destination');
+        }
+        const parts = target.split('/');
+        const path = parts.pop();
+        const namespace = parts.join('/');
+        const endpoint = 'https://gitlab.com/api/v4/projects/' + encodeURIComponent(target);
+        const expectedUrl = 'https://gitlab.com/' + target + '.git';
+        const ownNamespace = await this.gitlabUser(deadline);
+        const isPersonal = namespace.toLowerCase() === ownNamespace.toLowerCase();
+        if (!isPersonal && !namespace.startsWith(this.rootGroup + '/')) {
+            throw new Error('GitLab destination outside allowed namespaces');
+        }
+        let project = await this.request(endpoint, 'gitlab', 'GET', undefined, deadline);
+        if (!project) {
+            let namespaceId;
+            if (!isPersonal) {
+                const group = await this.request('https://gitlab.com/api/v4/groups/' + encodeURIComponent(namespace), 'gitlab', 'GET', undefined, deadline);
+                if (group?.full_path !== namespace || group.visibility !== 'private' || !Number.isSafeInteger(group.id)) {
+                    throw new Error('GitLab project namespace is not private or did not match');
+                }
+                namespaceId = group.id;
+            }
+            await this.request('https://gitlab.com/api/v4/projects', 'gitlab', 'POST', {
+                name: path, path, visibility: 'private', initialize_with_readme: false,
+                ...(namespaceId === undefined ? {} : { namespace_id: namespaceId }),
+            }, deadline);
+            project = await this.request(endpoint, 'gitlab', 'GET', undefined, deadline);
+        }
+        if (!project || project.visibility !== 'private' || typeof project.path_with_namespace !== 'string' ||
+            project.path_with_namespace.toLowerCase() !== target.toLowerCase() || typeof project.http_url_to_repo !== 'string' ||
+            project.http_url_to_repo.toLowerCase() !== expectedUrl.toLowerCase()) {
+            throw new Error('GitLab project identity/privacy check failed');
+        }
+        return project.http_url_to_repo;
     }
     async gitlabRefs(namespaceAndName) {
         const data = await this.request('https://gitlab.com/api/v4/projects/' + encodeURIComponent(namespaceAndName), 'gitlab');

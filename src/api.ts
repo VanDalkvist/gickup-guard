@@ -1,6 +1,10 @@
 import type { GithubRepo, RefMap } from './types';
 import { refs, gitEnv } from './transport';
 
+class TransferBudgetError extends Error {
+  constructor() { super('GitLab operation exceeded transfer budget'); }
+}
+
 export class ApiError extends Error {
   constructor(public readonly status: number, public readonly provider: string) {
     super(provider + ' API HTTP ' + status);
@@ -10,34 +14,41 @@ export class ApiError extends Error {
 export class Providers {
   private gitEnvironment: Record<string, string>;
   constructor(private readonly githubToken: string, private readonly gitlabToken: string,
-              public readonly rootGroup: string) {
+              public readonly rootGroup: string, private readonly rejectRedirects = false) {
     this.gitEnvironment = gitEnv(githubToken, gitlabToken);
   }
 
-  private async request(url: string, provider: 'github' | 'gitlab', method = 'GET', data?: object): Promise<any | null> {
+  private async request(url: string, provider: 'github' | 'gitlab', method = 'GET', data?: object, deadline?: number): Promise<any | null> {
     const headers: Record<string, string> = provider === 'github' ? {
       Authorization: 'Bearer ' + this.githubToken,
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
     } : { 'PRIVATE-TOKEN': this.gitlabToken, Accept: 'application/json' };
     if (data !== undefined) headers['Content-Type'] = 'application/json';
+    const remaining = () => deadline === undefined ? Infinity : Math.floor(deadline - performance.now());
+    const pause = async (ms: number) => {
+      if (remaining() <= ms) throw new TransferBudgetError();
+      await new Promise(resolve => setTimeout(resolve, ms));
+    };
     for (let attempt = 0; attempt < 4; attempt++) {
+      const time = Math.min(30000, remaining());
+      if (time < 1) throw new TransferBudgetError();
       try {
         const response = await fetch(url, { method, headers, body: data ? JSON.stringify(data) : undefined,
-          signal: AbortSignal.timeout(30000) });
+          signal: AbortSignal.timeout(time), ...(this.rejectRedirects ? { redirect: 'error' as const } : {}) });
         if (response.status === 404 && method === 'GET') return null;
         if ([429, 500, 502, 503, 504].includes(response.status) && attempt < 3) {
           const retry = response.headers.get('retry-after') || '';
           const ms = /^\d+$/.test(retry) ? Math.min(60000, Number(retry) * 1000) : 5000 * 2 ** attempt;
-          await new Promise(resolve => setTimeout(resolve, ms));
+          await pause(ms);
           continue;
         }
         if (!response.ok) throw new ApiError(response.status, provider);
         return await response.json();
       } catch (err) {
-        if (err instanceof ApiError) throw err;
+        if (err instanceof ApiError || err instanceof TransferBudgetError) throw err;
         if (attempt === 3) throw new Error(provider + ' API unavailable after retries');
-        await new Promise(resolve => setTimeout(resolve, 5000 * 2 ** attempt));
+        await pause(5000 * 2 ** attempt);
       }
     }
     throw new Error('API retries exhausted');
@@ -61,8 +72,8 @@ export class Providers {
     throw new Error('GitHub repository pagination exceeded safety limit');
   }
 
-  async gitlabUser(): Promise<string> {
-    const data = await this.request('https://gitlab.com/api/v4/user', 'gitlab');
+  async gitlabUser(deadline?: number): Promise<string> {
+    const data = await this.request('https://gitlab.com/api/v4/user', 'gitlab', 'GET', undefined, deadline);
     if (typeof data?.username !== 'string') throw new Error('GitLab token cannot resolve personal namespace');
     return data.username;
   }
@@ -88,6 +99,44 @@ export class Providers {
       throw new Error('GitLab subgroup not private or not owned by configured root');
     }
     return destination;
+  }
+
+  async preparePrivateProject(target: string, deadline: number): Promise<string> {
+    if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(target) || target.split('/').some(part => part === '.' || part === '..')) {
+      throw new Error('Invalid mirror destination');
+    }
+    const parts = target.split('/');
+    const path = parts.pop()!;
+    const namespace = parts.join('/');
+    const endpoint = 'https://gitlab.com/api/v4/projects/' + encodeURIComponent(target);
+    const expectedUrl = 'https://gitlab.com/' + target + '.git';
+    const ownNamespace = await this.gitlabUser(deadline);
+    const isPersonal = namespace.toLowerCase() === ownNamespace.toLowerCase();
+    if (!isPersonal && !namespace.startsWith(this.rootGroup + '/')) {
+      throw new Error('GitLab destination outside allowed namespaces');
+    }
+    let project = await this.request(endpoint, 'gitlab', 'GET', undefined, deadline);
+    if (!project) {
+      let namespaceId: number | undefined;
+      if (!isPersonal) {
+        const group = await this.request('https://gitlab.com/api/v4/groups/' + encodeURIComponent(namespace), 'gitlab', 'GET', undefined, deadline);
+        if (group?.full_path !== namespace || group.visibility !== 'private' || !Number.isSafeInteger(group.id)) {
+          throw new Error('GitLab project namespace is not private or did not match');
+        }
+        namespaceId = group.id;
+      }
+      await this.request('https://gitlab.com/api/v4/projects', 'gitlab', 'POST', {
+        name: path, path, visibility: 'private', initialize_with_readme: false,
+        ...(namespaceId === undefined ? {} : { namespace_id: namespaceId }),
+      }, deadline);
+      project = await this.request(endpoint, 'gitlab', 'GET', undefined, deadline);
+    }
+    if (!project || project.visibility !== 'private' || typeof project.path_with_namespace !== 'string' ||
+        project.path_with_namespace.toLowerCase() !== target.toLowerCase() || typeof project.http_url_to_repo !== 'string' ||
+        project.http_url_to_repo.toLowerCase() !== expectedUrl.toLowerCase()) {
+      throw new Error('GitLab project identity/privacy check failed');
+    }
+    return project.http_url_to_repo;
   }
 
   async gitlabRefs(namespaceAndName: string): Promise<RefMap | null> {
