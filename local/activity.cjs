@@ -3,6 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {execFile}=require('node:child_process');
 const {stateDirectory}=require('./state.cjs');
+const {readProgress,readLastOutcome}=require('./receipt-progress.cjs');
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const terminal=new Set(['complete','review','failed','blocked']);
 const positive=x=>Number.isSafeInteger(x)&&x>0;
@@ -64,11 +65,13 @@ function createLocalBackupActivity({home,uid=process.getuid?.(),now=Date.now,rea
    if(!receipt||typeof receipt.runId!=='string'||!uuid.test(receipt.runId))return null;
    const startedAt=time(receipt.startedAt),finishedAt=time(receipt.finishedAt),lockedAt=time(lock?.startedAt);
    if(!Number.isFinite(startedAt)||startedAt>at)return null;
-   if(terminal.has(receipt.status)&&(receipt.status!=='complete'||receipt.reason==='verified'&&receipt.counts?.pending===0)&&receipt.phase==='finished'&&finishedAt>=startedAt&&finishedAt<=at&&at-finishedAt<=300000){
-    cached={state:receipt.status,phase:'finished',counts:countsOf(receipt)};return cached;
+   if(terminal.has(receipt.status)&&(receipt.status!=='complete'||receipt.reason==='verified'&&receipt.counts?.pending===0)&&receipt.phase==='finished'&&finishedAt>=startedAt&&finishedAt<=at){
+    cached={state:receipt.status,phase:at-finishedAt<=300000?'finished':'historical',finishedAt:new Date(finishedAt).toISOString(),counts:countsOf(receipt)};return cached;
    }
-   if(receipt.status!=='running'||receipt.finishedAt!==null||!['preflight','transfer_verify'].includes(receipt.phase)||
-    !positive(lock?.pid)||!Number.isFinite(lockedAt)||lockedAt>startedAt||startedAt-lockedAt>60000)return null;
+   const lastOutcome=readLastOutcome(receipt.lastOutcome,startedAt);
+   const historical=()=>lastOutcome?{state:lastOutcome.status,phase:'previous_result',finishedAt:lastOutcome.finishedAt,counts:lastOutcome.counts}:null;
+   if(receipt.status!=='running'||receipt.finishedAt!==null||!['preflight','transfer_verify'].includes(receipt.phase))return null;
+   if(!positive(lock?.pid)||!Number.isFinite(lockedAt)||lockedAt>startedAt||startedAt-lockedAt>60000){cached=historical();return cached;}
    const identity=JSON.stringify([receipt.runId,lock.pid,lockedAt]);currentIdentity=identity;
    const operation=owner?.identity===identity&&at-owner.at<=3500&&at>=owner.at?owner.mode:null;
    if(!pending){
@@ -77,7 +80,10 @@ function createLocalBackupActivity({home,uid=process.getuid?.(),now=Date.now,rea
      if(currentIdentity===identity)owner={identity,at:now(),mode:['full','incremental'].includes(mode)?mode:null};
     },()=>{if(currentIdentity===identity)owner=null;}).finally(()=>{pending=false;});
    }
-   if(operation||at-startedAt<=120000)cached={state:operation?'running':'unverified',phase:receipt.phase,counts:countsOf(receipt),...(operation?{mode:operation}:{})};
+   const progress=operation?readProgress(receipt.progress):null;
+   if(operation||at-startedAt<=120000)cached={state:operation?'running':'unverified',phase:receipt.phase,counts:countsOf(receipt),
+    ...(operation?{mode:operation}:{}),...(progress?{progress}:{}),...(lastOutcome?{lastOutcome}:{})};
+   else cached=historical();
    return cached;
   }
  };

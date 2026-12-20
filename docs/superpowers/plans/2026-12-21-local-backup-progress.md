@@ -6,3 +6,7 @@ Authorized: improve vArc Runtime Activity only. Guard baseline `cd2adf771cb5eba3
 - [ ] Preserve the previous terminal outcome summary inside the active receipt; from either most recent terminal receipt or its retained previous summary after an interrupted run. No private names/IDs/errors in progress or summary; no side journal, no additional queue or writer. Old receipts remain readable, baseline/verified hashes/pending transactions unchanged. Atomically update owner receipt, rate-limit progress within a phase; telemetry write failure cannot stop backup.
 - [ ] Runtime Activity: show current phase/count + separate latest terminal facts; only live verified worker may show active counters. Use real measured work only, handle zero/not-yet-known; keep plain/queue history, Hammerspoon, Actions and scheduling unchanged.
 - [ ] Compile/test measurement boundaries, conservative retries/checkpoints, malformed and stale input, exactly one previous summary, handoff after interruption and loss of progress write. Verify exact tags; no Mac changes or claims while current backup is active.
+
+## Fixture evidence
+
+Full typecheck and public/synthetic suite 43/43 PASS. Focused cases prove the real repo-checked boundary, sending with no fabricated progress, postflight SHA confirmations, truthful zero work, bounded progress writes independent of canonical receipt/queue, and previous-outcome retention after interruption. No live data or owner-specific receipts are used. Runtime projection and Mac acceptance are separate.

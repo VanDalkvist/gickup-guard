@@ -5,6 +5,11 @@ import { selectCandidates, refDifferences, ambiguousNames } from './policy';
 import { fingerprintRefs, recordVerified } from './checkpoint';
 import { BackupFailure, inspectProvider } from './receipt-diagnostics';
 
+type BackupProgress =
+  | { stage: 'checking'; checked: number; total: number }
+  | { stage: 'sending' | 'retry_wait'; queued: number; pass: 'initial' | 'retry' }
+  | { stage: 'verifying'; checked: number; total: number; confirmed: number; pass: 'initial' | 'retry' };
+
 export interface RunServices {
   provider: Providers;
   state: FileState;
@@ -13,6 +18,7 @@ export interface RunServices {
   githubToken: string;
   gitlabToken: string;
   audit?: boolean;
+  progress?: (value: BackupProgress) => void;
 }
 
 export interface RunPorts {
@@ -23,6 +29,10 @@ export interface RunPorts {
 const TRANSFER_TIMEOUT_MS = 30 * 60 * 1000;
 const RETRY_COOLDOWN_MS = 60 * 1000;
 const RETRY_BUDGET_MS = 5 * 60 * 1000;
+
+function notifyProgress(services: RunServices, value: BackupProgress): void {
+  try { services.progress?.(value); } catch { /* No backup decision depends on progress. */ }
+}
 
 function ownedRepos(all: GithubRepo[], config: GuardConfig): GithubRepo[] {
   const names = new Set(config.source.github.owners.map(o => o.name.toLowerCase()));
@@ -75,6 +85,8 @@ export async function preflight(services: RunServices, now = new Date()): Promis
   const selected = selectCandidates(included, config, discovery, now);
   const plan: Plan = { version: 1, startedAt: now.toISOString(), examined: selected.length,
     matched: 0, cached: 0, empty: 0, queued: [], errors: [] };
+  let checked = 0;
+  notifyProgress(services,{ stage: 'checking', checked, total: selected.length });
   for (const repo of selected) {
     const key = String(repo.id);
     try {
@@ -106,6 +118,8 @@ export async function preflight(services: RunServices, now = new Date()): Promis
     } catch (error) {
       delete verified[key];
       plan.errors.push({ name: repo.full_name, reason: String(error instanceof Error ? error.message : error) });
+    } finally {
+      notifyProgress(services,{ stage: 'checking', checked: ++checked, total: selected.length });
     }
   }
   const unsafe = ambiguousNames(plan.queued.map(x => ({ name: x.name, repo: x.repo })), all);
@@ -160,10 +174,12 @@ async function transfer(services: RunServices, plan: Plan, ports: RunPorts, dead
   return { rateLimited, attempted };
 }
 
-export async function postflight(services: RunServices, plan: Plan, verified: string[] = [], clock = Date.now): Promise<PostResult> {
+export async function postflight(services: RunServices, plan: Plan, verified: string[] = [], clock = Date.now, pass: 'initial' | 'retry' = 'initial'): Promise<PostResult> {
   const { provider, state } = services;
   const checkpoints = state.getVerified();
   const result: PostResult = { version: 1, verified: [...verified], pending: [...plan.errors] };
+  let checked = 0;
+  notifyProgress(services,{stage:'verifying', checked, total:plan.queued.length, confirmed:0, pass});
   for (const item of plan.queued) {
     delete checkpoints[String(item.repositoryId)];
     try {
@@ -189,6 +205,8 @@ export async function postflight(services: RunServices, plan: Plan, verified: st
       result.verified.push(item.name);
     } catch (error) {
       result.pending.push({ name: item.name, reason: error instanceof Error ? error.message : String(error) });
+    } finally {
+      notifyProgress(services,{stage:'verifying', checked:++checked, total:plan.queued.length, confirmed:result.verified.length-verified.length, pass});
     }
   }
   state.setPending(result.pending.map(x => x.name), checkpoints);
@@ -203,6 +221,7 @@ export async function postflight(services: RunServices, plan: Plan, verified: st
 export async function runPipeline(services: RunServices, ports: RunPorts): Promise<void> {
   const plan = await preflight(services, new Date(ports.clock()));
   // Snapshot and conservative retry backlog are persisted before any transfer.
+  notifyProgress(services,{stage:'sending', queued:plan.queued.length, pass:'initial'});
   const first = await transfer(services, plan, ports);
   let result = await postflight(services, plan, [], ports.clock);
   const eligible = new Set(result.pending.filter(x => x.kind && first.rateLimited.has(x.name)).map(x => x.name));
@@ -210,12 +229,14 @@ export async function runPipeline(services: RunServices, ports: RunPorts): Promi
   if (retry.length) {
     const deadline = ports.clock() + RETRY_BUDGET_MS;
     appendSummary('GitLab rate limited ' + retry.length + ' unverified transfers; one bounded retry after cooldown.');
+    notifyProgress(services,{stage:'retry_wait', queued:retry.length, pass:'retry'});
     await ports.sleep(RETRY_COOLDOWN_MS);
+    notifyProgress(services,{stage:'sending', queued:retry.length, pass:'retry'});
     const attempt = await transfer(services, { ...plan, queued: retry }, ports, deadline);
     if (attempt.attempted.size) {
       // Retain every unresolved item outside the actual retry and accumulate verified names.
       result = await postflight(services, { ...plan, queued: retry.filter(x => attempt.attempted.has(x.name)),
-        errors: result.pending.filter(x => !attempt.attempted.has(x.name)) }, result.verified, ports.clock);
+        errors: result.pending.filter(x => !attempt.attempted.has(x.name)) }, result.verified, ports.clock, 'retry');
     }
   }
   if (result.pending.length) throw new Error(result.pending.length + ' repositories still require a verified backup');

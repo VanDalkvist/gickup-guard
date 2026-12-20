@@ -32,8 +32,8 @@ test('recent start is unverified until probe, same running receipt follows phase
  mode=null;now+=180000;await flushed();assert.equal(a.snapshot(),null);
  await flushed();now+=2000;assert.equal(a.snapshot(),null);
  lock=null;receipt={...receipt,status:'complete',reason:'verified',phase:'finished',finishedAt:iso(now),counts:{pending:0,verified:4}};
- now+=2000;assert.deepEqual(a.snapshot(),{state:'complete',phase:'finished',counts:{pending:0,verified:4}});
- now+=301000;assert.equal(a.snapshot(),null);
+ now+=2000;assert.deepEqual(a.snapshot(),{state:'complete',phase:'finished',finishedAt:receipt.finishedAt,counts:{pending:0,verified:4}});
+ now+=301000;assert.deepEqual(a.snapshot(),{state:'complete',phase:'historical',finishedAt:receipt.finishedAt,counts:{pending:0,verified:4}});
 });
 test('invalid, future or different receipt timestamps are never active',()=>{
  const make=(delta,lock)=>createLocalBackupActivity({home,uid:501,now:()=>at,
@@ -75,4 +75,12 @@ test('native ps attests one synthetic running worker without exposing the proces
  assert.equal(a.snapshot().state,'unverified');
  await new Promise(resolve=>setTimeout(resolve,2100));
  assert.deepEqual(a.snapshot(),{state:'running',phase:'preflight',counts:{pending:0},mode:'full'});
+});
+
+test('while owner cannot be confirmed, retain previous result separately without showing stale progress',()=>{
+ const lastOutcome={status:'review',finishedAt:iso(at-86400000),counts:{queued:6,verified:4,pending:2}};
+ const receipt={runId:id,status:'running',phase:'preflight',startedAt:iso(at-180000),finishedAt:null,lastOutcome,progress:{stage:'checking',checked:2,total:8}};
+ const view=createLocalBackupActivity({home,now:()=>at,uid:501,read:()=>({receipt,lock:null})}).snapshot();
+ assert.deepEqual(view,{state:'review',phase:'previous_result',finishedAt:lastOutcome.finishedAt,counts:lastOutcome.counts});
+ assert.equal(view.progress,undefined);
 });
