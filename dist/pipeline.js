@@ -6,6 +6,7 @@ exports.runPipeline = runPipeline;
 const state_1 = require("./state");
 const policy_1 = require("./policy");
 const checkpoint_1 = require("./checkpoint");
+const receipt_diagnostics_1 = require("./receipt-diagnostics");
 const TRANSFER_TIMEOUT_MS = 30 * 60 * 1000;
 const RETRY_COOLDOWN_MS = 60 * 1000;
 const RETRY_BUDGET_MS = 5 * 60 * 1000;
@@ -27,25 +28,27 @@ async function preflight(services, now = new Date()) {
     const verified = state.getVerified();
     const discovery = new Set(prior);
     const [all, githubUser, gitlabUser] = await Promise.all([
-        provider.githubRepositories(), provider.githubUser(), provider.gitlabUser(),
+        (0, receipt_diagnostics_1.inspectProvider)('github_inventory', () => provider.githubRepositories()),
+        (0, receipt_diagnostics_1.inspectProvider)('github_account', () => provider.githubUser()),
+        (0, receipt_diagnostics_1.inspectProvider)('gitlab_account', () => provider.gitlabUser()),
     ]);
     const expectedUser = config.source.github.owners.find(o => o.kind === 'user');
     if (githubUser.toLowerCase() !== expectedUser.name.toLowerCase()) {
-        throw new Error('GitHub token user does not match configured personal account');
+        throw new receipt_diagnostics_1.BackupFailure({ stage: 'github_account', code: 'account_mismatch' }, 'GitHub token user does not match configured personal account');
     }
-    const rootId = await provider.verifyRootGroup();
+    const rootId = await (0, receipt_diagnostics_1.inspectProvider)('gitlab_group', () => provider.verifyRootGroup());
     if (!Number.isSafeInteger(rootId))
-        throw new Error('Invalid GitLab root group ID');
+        throw new receipt_diagnostics_1.BackupFailure({ stage: 'gitlab_group', code: 'request_failed' }, 'Invalid GitLab root group ID');
     const included = ownedRepos(all, config);
     for (const owner of config.source.github.owners) {
         const count = included.filter(x => x.owner.login.toLowerCase() === owner.name.toLowerCase()).length;
         if (count < owner.minVisible)
-            throw new Error('GitHub token visibility below configured baseline for ' + owner.name);
+            throw new receipt_diagnostics_1.BackupFailure({ stage: 'source_visibility', code: 'visibility_below_minimum' }, 'GitHub token visibility below configured baseline for ' + owner.name);
     }
     const visible = new Set(included.map(x => x.full_name.toLowerCase()));
     const unreachable = [...prior].filter(x => !visible.has(x));
     if (unreachable.length)
-        throw new Error('Previously pending repositories are no longer visible; refusing to drop retry state');
+        throw new receipt_diagnostics_1.BackupFailure({ stage: 'source_visibility', code: 'retry_source_not_visible' }, 'Previously pending repositories are no longer visible; refusing to drop retry state');
     for (const repo of included) {
         if (services.audit || Object.hasOwn(verified, String(repo.id)))
             discovery.add(repo.full_name.toLowerCase());
@@ -54,7 +57,7 @@ async function preflight(services, now = new Date()) {
     for (const id of isolatedIds) {
         const matches = included.filter(repo => repo.id === id);
         if (matches.length !== 1 || matches[0].fork || config.source.github.exclude.some(name => name.toLowerCase() === matches[0].full_name.toLowerCase())) {
-            throw new Error('Configured isolated source ID missing, ambiguous or excluded: ' + id);
+            throw new receipt_diagnostics_1.BackupFailure({ stage: 'source_visibility', code: 'isolated_source_unavailable' }, 'Configured isolated source ID missing, ambiguous or excluded: ' + id);
         }
         discovery.add(matches[0].full_name.toLowerCase());
     }

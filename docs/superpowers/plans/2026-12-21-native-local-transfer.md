@@ -18,3 +18,10 @@ Context / scope: review existing provider trust boundary, exact plan item, trans
 - TypeScript typecheck and full public/synthetic suite: 29/29 PASS. Real local Git bare fixtures cover annotated tags, immutable source snapshot, atomic divergence without a partial push, and private ephemeral cleanup. Mocked GitLab checks exact private project, redirect disabled, expired budget, and Retry-After.
 - Existing PM2 scheduler source exercised as an isolated fixture: 02:00 UTC / 05:00 Moscow slot, one catch-up after three days slept (no burst), restarted interrupted run not immediately replayed, no simultaneous timer/manual start, and `busy` not retried. Existing scheduler and Hammerspoon controls unchanged. Mac PM2 wake/LaunchAgent plus first actual automatic run: NOT_VERIFIED.
 - No installed software, live repositories, credentials, legacy writer, checkpoint files or lock changed. No automatic gap-to-full promotion; older than the activity window remains explicit reconcile under single writer. A verified on-Mac recovery and next scheduled receipt are distinct acceptance gates.
+
+
+## Diagnostics follow-up
+
+A local failure before baseline persistence exposed a diagnostic gap: the receipt had a generic outcome and omitted the failing stage. The follow-up changes receipt reporting, not the retry, mirror or scheduling behavior.
+
+Follow-up diagnostic slice: preserve only enum stage/code and optional numeric provider HTTP status from first local preflight failure. Distinguish auth, inventory/account mismatch, repository visibility, group and state failure without publishing identities or raw messages. New synthetic test verifies GitLab HTTP 403, reconciliation inventory HTTP 401, no baseline movement, lock release, and rejection of unknown diagnostics; 30/30 PASS including the native Git transfer fixtures and old regression tests.

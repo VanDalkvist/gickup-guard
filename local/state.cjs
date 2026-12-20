@@ -2,6 +2,7 @@
 const fs=require('node:fs'),path=require('node:path'),{randomUUID}=require('node:crypto');
 const {validatePending}=require('../dist/policy.js');
 const {validateVerified}=require('../dist/checkpoint.js');
+const {sanitizeDiagnostic}=require('../dist/receipt-diagnostics.js');
 const natural=x=>Number.isSafeInteger(x)&&x>=0;
 const safeTime=x=>typeof x==='string'&&Number.isFinite(Date.parse(x));
 function createStore(directory){
@@ -57,7 +58,8 @@ function inspect(store){
   const states=['running','complete','review','failed','blocked'];
   const reasons=['verified','pending_repositories','provider_or_state_failure','discovery_gap','seed_required','credentials_missing','lock_present','invalid_config','transport_unavailable'];
   const counts={};for(const k of ['examined','matched','cached','empty','queued','verified','pending'])if(natural(receipt?.counts?.[k]))counts[k]=receipt.counts[k];
-  return {runId:typeof receipt?.runId==='string'&&/^[a-f0-9-]{36}$/.test(receipt.runId)?receipt.runId:null,status:locked?'locked':!valid||pending===null?'uninitialized':states.includes(receipt?.status)?(receipt.status==='running'?'interrupted':receipt.status):'ready',lockPresent:locked,pending:count,
+  const diagnostic=receipt?.status==='failed'?sanitizeDiagnostic(receipt.diagnostic):undefined;
+  return {...(diagnostic?{diagnostic}:{}),runId:typeof receipt?.runId==='string'&&/^[a-f0-9-]{36}$/.test(receipt.runId)?receipt.runId:null,status:locked?'locked':!valid||pending===null?'uninitialized':states.includes(receipt?.status)?(receipt.status==='running'?'interrupted':receipt.status):'ready',lockPresent:locked,pending:count,
     baselineAt:valid?baseline.startedAt:null,startedAt:safeTime(receipt?.startedAt)?receipt.startedAt:null,finishedAt:safeTime(receipt?.finishedAt)?receipt.finishedAt:null,
     phase: ['preflight','transfer_verify','finished'].includes(receipt?.phase)?receipt.phase:null,reason:reasons.includes(receipt?.reason)?receipt.reason:null,counts};
  }catch{return {status:'blocked',reason:'state_unavailable',lockPresent:null,pending:null,counts:{}};}

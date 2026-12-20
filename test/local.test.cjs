@@ -19,3 +19,23 @@ test('seed, exclusive lock, gap, explicit reconciliation and private counts',asy
  const s=inspect(store);assert.equal(s.status,'complete');assert.equal(s.runId,runId);assert.equal(s.counts.verified,1);assert.equal(s.pending,0);assert.ok(!JSON.stringify(s).includes('fixture/one'));
  assert.equal(fs.statSync(path.join(directory,'pending.json')).mode&0o777,0o600);
 });
+
+const {ApiError}=require('../dist/api.js'),{runPipeline}=require('../dist/pipeline.js');
+test('preflight failure retains only the safe API stage/status and never advances baseline',async t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'backup-diagnostic-fixture-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+ const store=createStore(directory),at=Date.parse('2026-12-01T00:00:00Z');
+ const baseline=new Date(at).toISOString();
+ assert.equal(seed(store,{version:1,names:[]},{version:1,startedAt:baseline,queued:[],errors:[]},at).status,'seeded');
+ const config={sync:{activityHours:48},source:{github:{owners:[{name:'fixture',kind:'user',minVisible:0}],exclude:[]}},destination:{gitlab:{}}};
+ const provider={githubRepositories:async()=>[],githubUser:async()=> 'fixture',gitlabUser:async()=>{throw new ApiError(403,'fixture-secret');}};
+ const input={store,provider,config,pipeline:runPipeline,ports:{clock:()=>at+3600000},runId:'00000000-0000-4000-8000-000000000001'};
+ assert.equal((await runLocal(input)).status,'failed');
+ assert.deepEqual(inspect(store).diagnostic,{stage:'gitlab_account',code:'provider_http',httpStatus:403});
+ assert.equal(inspect(store).baselineAt,baseline);assert.equal(inspect(store).lockPresent,false);
+ assert.equal(JSON.stringify(store.read('receipt.json')).includes('fixture-secret'),false);
+ provider.githubRepositories=async()=>{throw new ApiError(401,'fixture-secret');};
+ assert.equal((await runLocal({...input,full:true})).status,'failed');
+ assert.deepEqual(inspect(store).diagnostic,{stage:'reconcile_inventory',code:'provider_http',httpStatus:401});
+ const edited=store.read('receipt.json');edited.diagnostic={stage:'fixture-secret',code:'provider_http',httpStatus:401};
+ store.write('receipt.json',edited);assert.equal(inspect(store).diagnostic,undefined);
+});
